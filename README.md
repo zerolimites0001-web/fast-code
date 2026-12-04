@@ -46,6 +46,7 @@ Most agent CLIs drag in hundreds of megabytes of dependencies and take a second 
 | 🔎 | **Live model picker** | `Ctrl+P` searches `/models` output with context window and pricing metadata, cached for 12h. |
 | 🧠 | **Reasoning support** | Anthropic thinking signatures, Gemini `thoughtSignature`, and OpenAI `reasoning_content`. |
 | 🛠️ | **Real tools** | `read_file`, `write_file`, `edit_file`, `ls`, `glob`, `grep`, `bash`, `read_image`, `read_gif`, `spawn_agents`. |
+| 🖥️ | **Bash command preview** | Every `bash` call shows the full command in a bordered box (up to 4 lines, with a `+N more lines` note). |
 | 🔌 | **MCP client** | Stdio and HTTP MCP servers, discovered automatically and exposed as tools. |
 | 💾 | **Persistent sessions** | Auto-save, list, resume, and delete conversations per working directory. |
 | 🎯 | **Modes & permissions** | Plan/Build agent modes; `ask`, `auto-edit`, and `yolo` permission levels. |

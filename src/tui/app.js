@@ -498,6 +498,7 @@ export class TuiApp {
           id: tc.id,
           name: tc.name,
           summary,
+          command: tc.name === 'bash' ? String(tc.args?.command ?? '') : '',
           status: 'running',
           resultLine: '',
           substeps: [],

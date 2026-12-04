@@ -13,7 +13,7 @@ try {
 const args = process.argv.slice(2);
 
 if (args.includes('-v') || args.includes('--version')) {
-  console.log('fast-code v0.3.0');
+  console.log('fast-code v0.3.1');
   process.exit(0);
 }
 

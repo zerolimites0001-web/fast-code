@@ -231,6 +231,34 @@ export function renderTranscript({ items, width, showThinking, busyState, tick }
       out.push(
         ` ${icon} ${paint(c.accent + c.bold, item.name)} ${paint(labelColor, label)}`
       );
+      if (item.command) {
+        const innerW = Math.max(20, contentW - 10);
+        const MAX_LINES = 4;
+        const srcLines = item.command.replace(/\t/g, '  ').split('\n').map((l) => l.replace(/\s+$/g, '')).filter((l, i, a) => l.length || (i > 0 && i < a.length - 1));
+        const wrapped = [];
+        for (const sl of srcLines) {
+          if (!sl.length) { wrapped.push(''); continue; }
+          let rest = sl;
+          const textW = innerW - 2; // room for the '$ ' / '  ' prefix
+          while (rest.length > textW) { wrapped.push(rest.slice(0, textW)); rest = rest.slice(textW); }
+          wrapped.push(rest);
+        }
+        const hidden = wrapped.length > MAX_LINES;
+        const shownLines = hidden ? wrapped.slice(0, MAX_LINES) : wrapped;
+        const boxW = innerW + 2;
+        out.push(` ${paint(c.border, '╭' + '─'.repeat(boxW) + '╮')}`);
+        shownLines.forEach((ln, idx) => {
+          const prefix = idx === 0 ? paint(c.violet, '$ ') : '  ';
+          const body = prefix + paint(c.text, ln);
+          const padLen = Math.max(0, innerW - (ln.length + 2));
+          out.push(` ${paint(c.border, '│')} ${body}${' '.repeat(padLen)} ${paint(c.border, '│')}`);
+        });
+        if (hidden) {
+          const note = `… +${wrapped.length - MAX_LINES} more lines`;
+          out.push(` ${paint(c.border, '│')} ${paint(c.muted, note)}${' '.repeat(Math.max(0, innerW - note.length))} ${paint(c.border, '│')}`);
+        }
+        out.push(` ${paint(c.border, '╰' + '─'.repeat(boxW) + '╯')}`);
+      }
     } else if (item.type === 'notice') {
       const col = item.level === 'error' ? c.err : item.level === 'warn' ? c.warn : item.level === 'ok' ? c.ok : c.accent;
       for (const ln of wrapText(item.text, contentW)) {
