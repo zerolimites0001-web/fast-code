@@ -50,7 +50,7 @@ Most agent CLIs drag in hundreds of megabytes of dependencies and take a second 
 | 🔌 | **MCP client** | Stdio and HTTP MCP servers, discovered automatically and exposed as tools. |
 | 💾 | **Persistent sessions** | Auto-save, list, resume, and delete conversations per working directory. |
 | 🎯 | **Modes & permissions** | Plan/Build agent modes; `ask`, `auto-edit`, and `yolo` permission levels. |
-| 📝 | **Project memory** | Loads `AGENTS.md` / `CLAUDE.md` plus `SYSTEM.md` and git context into every turn. |
+| 📝 | **Project memory** | `SYSTEM.md` becomes the operator system prompt; `AGENTS.md` / `CLAUDE.md` are layered as project memory and everything is reloaded on every turn. |
 | 🧵 | **Compact conversations** | `/compact` summarizes long sessions so you do not blow the context window. |
 | 🎨 | **Hand-built UI** | ANSI markdown renderer, colored diffs, floating slash menu, modal compositor. |
 | 🪶 | **Sessions stay local** | Config, keys, cache, and history live in `~/.fast-code`. |
@@ -195,7 +195,7 @@ fast-code/
 ├── src/
 │   ├── core/
 │   │   ├── agent.js           # multi-turn loop, tool execution, /compact
-│   │   └── memory.js          # AGENTS.md / CLAUDE.md loader + git context
+│   │   └── memory.js          # SYSTEM.md / AGENTS.md loader, precedence + git context
 │   ├── providers/
 │   │   ├── registry.js        # built-in provider catalog + custom providers
 │   │   ├── metadata.js        # live /models fetcher + OpenRouter enrichment + cache
@@ -262,6 +262,38 @@ Everything lives in `~/.fast-code`:
 | `compile-cache/` | V8 compile cache for faster startup |
 
 Useful config fields: `permissionMode` (`ask` · `auto-edit` · `yolo`), `agentMode` (`plan` · `build`), `defaultModels`, `providerOverrides`, `customProviders`, `mcpServers`.
+
+---
+
+## 🧠 System prompt and project memory
+
+fast-code reads your instruction files on **every turn**, so editing them takes effect immediately — no restart needed.
+
+### `SYSTEM.md` — the operator system prompt
+
+The first file found is injected as the real system prompt, ahead of the built-in rules, and takes precedence over them:
+
+1. `SYSTEM.md` in the working directory
+2. `SYSTEM.md` in any parent directory (nearest wins)
+3. `.fast-code/SYSTEM.md`
+4. `~/.fast-code/SYSTEM.md` (global fallback)
+
+The whole file is sent, up to 200,000 characters. If it is longer, the tail is replaced with a visible `[... truncated ...]` marker instead of being silently dropped.
+
+### `AGENTS.md` / `CLAUDE.md` — project memory
+
+Loaded in order from the filesystem root down to the working directory (plus `~/.fast-code/AGENTS.md`), so the closest file has the final word:
+
+- `AGENTS.md`
+- `CLAUDE.md`
+- `.fast-code.md`
+- `.fast-code/AGENTS.md`
+
+Each file is sent whole up to 60,000 characters, with a 200,000-character total budget.
+
+### Checking what got loaded
+
+Run `/memory` in the TUI — it reloads from disk and prints every path with its character count. The header also shows `mem:N` and a `SYS` badge when a `SYSTEM.md` is active.
 
 ---
 

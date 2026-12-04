@@ -4,7 +4,7 @@ import { resolveApiKey } from '../providers/registry.js';
 import { createSessionRecord, saveSession } from '../storage/sessions.js';
 import { executeTool, getActiveToolDefinitions, isToolAllowedInMode, needsPermission } from '../tools/index.js';
 import { formatTokens } from '../utils/format.js';
-import { buildSystemPrompt } from './memory.js';
+import { buildSystemPrompt, refreshProjectContext } from './memory.js';
 
 const MAX_AGENT_STEPS = 25;
 const MAX_SUBAGENT_STEPS = 10;
@@ -96,7 +96,10 @@ async function runSingleSubagent(parentState, task, signal, hooks) {
   const systemPrompt = [
     `You are a focused subagent (${role}) spawned by fast-code in ${parentState.cwd}.`,
     `Complete the assigned subtask accurately using available tools and return a concise, factual summary.`,
-    parentState.systemMd ? `\n${parentState.systemMd.content}` : '',
+    parentState.systemMd ? `\nOPERATOR SYSTEM INSTRUCTIONS:\n${parentState.systemMd.content}` : '',
+    parentState.memoryFiles?.length
+      ? `\nProject memory:\n${parentState.memoryFiles.map((m) => `--- ${m.path} ---\n${m.content}`).join('\n\n')}`
+      : '',
   ].join('\n');
 
   let finalText = '';
@@ -159,6 +162,9 @@ async function runSingleSubagent(parentState, task, signal, hooks) {
 }
 
 export async function runAgentTurn(state, userText, hooks = {}) {
+  // Pick up SYSTEM.md / AGENTS.md edits without restarting the TUI.
+  await refreshProjectContext(state).catch(() => {});
+
   state.messages.push({ role: 'user', content: userText });
   state.session.messages = state.messages;
   state.session.providerId = state.provider.id;

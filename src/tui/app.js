@@ -1,4 +1,5 @@
 import { runAgentTurn, summarizeToolArgs } from '../core/agent.js';
+import { refreshProjectContext } from '../core/memory.js';
 import { getModelMetadata } from '../providers/metadata.js';
 import { hasAnyConfiguredProvider, resolveApiKey, resolveProvider } from '../providers/registry.js';
 import { saveConfig } from '../storage/config.js';
@@ -621,13 +622,18 @@ export class TuiApp {
       }
 
       case '/memory': {
+        await refreshProjectContext(this.state).catch(() => {});
         const parts = [];
-        if (this.state.systemMd) parts.push(`SYSTEM.md (${this.state.systemMd.path})`);
-        for (const m of this.state.memoryFiles) parts.push(m.path);
+        if (this.state.systemMd) {
+          parts.push(`SYSTEM.md (${this.state.systemMd.path}, ${this.state.systemMd.size} chars)`);
+        }
+        for (const m of this.state.memoryFiles) {
+          parts.push(`${m.name} (${m.path}, ${m.size} chars)`);
+        }
         if (!parts.length) {
           this.pushNotice('info', 'No SYSTEM.md, AGENTS.md, or CLAUDE.md found. Run /init to generate AGENTS.md.');
         } else {
-          this.pushNotice('ok', `Loaded instructions: ${parts.join(', ')}`);
+          this.pushNotice('ok', `Reloaded instructions: ${parts.join(' · ')}`);
         }
         return;
       }
