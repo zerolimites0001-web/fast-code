@@ -1,6 +1,6 @@
 {
   "name": "fast-code",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Ultra-fast, zero-dependency pure JS AI coding agent TUI/CLI inspired by Claude Code",
   "type": "module",
   "bin": {

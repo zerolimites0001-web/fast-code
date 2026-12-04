@@ -47,10 +47,11 @@ Most agent CLIs drag in hundreds of megabytes of dependencies and take a second 
 | 🧠 | **Reasoning support** | Anthropic thinking signatures, Gemini `thoughtSignature`, and OpenAI `reasoning_content`. |
 | 🛠️ | **Real tools** | `read_file`, `write_file`, `edit_file`, `ls`, `glob`, `grep`, `bash`, `read_image`, `read_gif`, `spawn_agents`. |
 | 🖥️ | **Bash command preview** | Every `bash` call shows the full command in a bordered box (up to 4 lines, with a `+N more lines` note). |
+| 📦 | **Huge command output** | Up to 50,000 chars are returned; anything larger is written in full to a temp file and the path is shown. |
 | 🔌 | **MCP client** | Stdio and HTTP MCP servers, discovered automatically and exposed as tools. |
 | 💾 | **Persistent sessions** | Auto-save, list, resume, and delete conversations per working directory. |
 | 🎯 | **Modes & permissions** | Plan/Build agent modes; `ask`, `auto-edit`, and `yolo` permission levels. |
-| 📝 | **Project memory** | `SYSTEM.md` becomes the operator system prompt; `AGENTS.md` / `CLAUDE.md` are layered as project memory and everything is reloaded on every turn. |
+| 📝 | **Project memory** | `SYSTEM.md` becomes the operator system prompt; `AGENTS.md` / `CLAUDE.md` are layered as project memory. Everything is unlimited and reloaded on every turn. |
 | 🧵 | **Compact conversations** | `/compact` summarizes long sessions so you do not blow the context window. |
 | 🎨 | **Hand-built UI** | ANSI markdown renderer, colored diffs, floating slash menu, modal compositor. |
 | 🪶 | **Sessions stay local** | Config, keys, cache, and history live in `~/.fast-code`. |
@@ -278,7 +279,7 @@ The first file found is injected as the real system prompt, ahead of the built-i
 3. `.fast-code/SYSTEM.md`
 4. `~/.fast-code/SYSTEM.md` (global fallback)
 
-The whole file is sent, up to 200,000 characters. If it is longer, the tail is replaced with a visible `[... truncated ...]` marker instead of being silently dropped.
+The whole file is sent, with **no character limit** — nothing is truncated, ever.
 
 ### `AGENTS.md` / `CLAUDE.md` — project memory
 
@@ -289,11 +290,19 @@ Loaded in order from the filesystem root down to the working directory (plus `~/
 - `.fast-code.md`
 - `.fast-code/AGENTS.md`
 
-Each file is sent whole up to 60,000 characters, with a 200,000-character total budget.
+Every file is sent whole, with **no character limit** — no per-file cap and no total budget.
 
 ### Checking what got loaded
 
 Run `/memory` in the TUI — it reloads from disk and prints every path with its character count. The header also shows `mem:N` and a `SYS` badge when a `SYSTEM.md` is active.
+
+---
+
+## 📦 Command output
+
+`bash` returns up to **50,000 characters** of stdout/stderr directly to the model.
+
+If a command produces more than that, the complete output (stdout + stderr + exit code) is written to a temporary file under `<tmp>/fast-code/output/`, and the transcript receives a preview plus the exact file path so you can open it with `read_file` or `bash`. Nothing is lost.
 
 ---
 

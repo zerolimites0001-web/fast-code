@@ -9,27 +9,12 @@ const execFileAsync = promisify(execFile);
 const MEMORY_FILENAMES = ['AGENTS.md', 'CLAUDE.md', '.fast-code.md', '.fast-code/AGENTS.md'];
 const SYSTEM_FILENAMES = ['SYSTEM.md', '.fast-code/SYSTEM.md'];
 
-// Large instruction files are kept whole up to these limits; past that we
-// truncate and tell the model so it never silently loses the tail.
-const MAX_SYSTEM_CHARS = 200_000;
-const MAX_MEMORY_CHARS = 60_000;
-const MAX_MEMORY_TOTAL_CHARS = 200_000;
-
-function clip(content, limit) {
-  const text = String(content ?? '').trim();
-  if (text.length <= limit) return { text, truncated: false };
-  return {
-    text: `${text.slice(0, limit)}\n\n[... truncated: file is ${text.length} characters, showing the first ${limit} ...]`,
-    truncated: true,
-  };
-}
-
-async function readIfExists(full, limit) {
+// Instruction files are never truncated: the whole file is sent to the model.
+async function readIfExists(full) {
   try {
     const raw = await fs.readFile(full, 'utf8');
     if (!raw.trim()) return null;
-    const { text, truncated } = clip(raw, limit);
-    return { content: text, truncated, size: raw.length };
+    return { content: raw.trim(), truncated: false, size: raw.length };
   } catch {
     return null;
   }
@@ -38,15 +23,13 @@ async function readIfExists(full, limit) {
 export async function loadProjectMemory(cwd) {
   const found = [];
   const seen = new Set();
-  let total = 0;
 
   // Global instructions first, then ancestors from the filesystem root down to
   // the working directory so the closest file has the final word.
   const globalFile = path.join(os.homedir(), '.fast-code', 'AGENTS.md');
-  const globalItem = await readIfExists(globalFile, MAX_MEMORY_CHARS);
+  const globalItem = await readIfExists(globalFile);
   if (globalItem) {
     seen.add(globalFile);
-    total += globalItem.content.length;
     found.push({ name: '~/.fast-code/AGENTS.md', path: globalFile, ...globalItem });
   }
 
@@ -64,22 +47,14 @@ export async function loadProjectMemory(cwd) {
       MEMORY_FILENAMES.map(async (rel) => {
         const full = path.join(base, rel);
         if (seen.has(full)) return null;
-        const item = await readIfExists(full, MAX_MEMORY_CHARS);
+        const item = await readIfExists(full);
         if (!item) return null;
         seen.add(full);
         return { name: rel, path: full, ...item };
       })
     );
     for (const item of checks) {
-      if (!item) continue;
-      const remaining = MAX_MEMORY_TOTAL_CHARS - total;
-      if (remaining <= 0) break;
-      if (item.content.length > remaining) {
-        item.content = `${item.content.slice(0, remaining)}\n\n[... truncated: total project memory limit reached ...]`;
-        item.truncated = true;
-      }
-      total += item.content.length;
-      found.push(item);
+      if (item) found.push(item);
     }
   }
 
@@ -107,7 +82,7 @@ export async function loadSystemMd(cwd) {
   for (const full of candidates) {
     if (seen.has(full)) continue;
     seen.add(full);
-    const item = await readIfExists(full, MAX_SYSTEM_CHARS);
+    const item = await readIfExists(full);
     if (item) return { name: path.basename(full), path: full, ...item };
   }
   return null;
@@ -160,7 +135,7 @@ export function buildSystemPrompt({ cwd, memoryFiles = [], systemMd, gitInfo, mo
   if (systemMd) {
     parts.push(
       '',
-      `OPERATOR SYSTEM INSTRUCTIONS (from ${systemMd.path}${systemMd.truncated ? ', truncated' : ''}) — highest priority, follow them over the defaults below:`,
+      `OPERATOR SYSTEM INSTRUCTIONS (from ${systemMd.path}) — highest priority, follow them over the defaults below:`,
       systemMd.content
     );
   }
@@ -202,7 +177,7 @@ export function buildSystemPrompt({ cwd, memoryFiles = [], systemMd, gitInfo, mo
   if (memoryFiles.length > 0) {
     parts.push('', 'Project memory instructions (later files are more specific and take precedence):');
     for (const m of memoryFiles) {
-      parts.push(`\n--- ${m.path}${m.truncated ? ' (truncated)' : ''} ---\n${m.content}`);
+      parts.push(`\n--- ${m.path} ---\n${m.content}`);
     }
   }
 
