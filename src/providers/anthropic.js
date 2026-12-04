@@ -10,6 +10,7 @@ export async function streamAnthropic({
   tools,
   temperature,
   maxTokens,
+  thinkingConfig,
   signal,
   onText,
   onThinking,
@@ -66,14 +67,21 @@ export async function streamAnthropic({
       }))
     : undefined;
 
+  const thinkingEnabled = thinkingConfig?.kind === 'anthropic' && Number(thinkingConfig.budgetTokens) > 0;
+  const budgetTokens = thinkingEnabled ? Number(thinkingConfig.budgetTokens) : 0;
+  const effectiveMaxTokens = thinkingEnabled
+    ? Math.max(maxTokens || 8192, budgetTokens + 2048)
+    : maxTokens || 8192;
+
   const body = {
     model,
-    max_tokens: maxTokens || 8192,
+    max_tokens: effectiveMaxTokens,
     stream: true,
     messages: apiMessages,
     ...(systemPrompt ? { system: systemPrompt } : {}),
     ...(anthropicTools ? { tools: anthropicTools } : {}),
-    ...(temperature != null ? { temperature } : {}),
+    ...(thinkingEnabled ? { thinking: { type: 'enabled', budget_tokens: budgetTokens } } : {}),
+    ...(temperature != null && !thinkingEnabled ? { temperature } : {}),
   };
 
   const res = await fetch(`${provider.baseUrl}/messages`, {

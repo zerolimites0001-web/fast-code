@@ -16,6 +16,8 @@ import { ComposerState, renderComposerBox, renderSlashPopup } from './input.js';
 import { parseKeySequence } from './keys.js';
 import { McpModal } from './mcp-modal.js';
 import { ModelsPickerModal } from './models-modal.js';
+import { CustomModelModal } from './custom-model-modal.js';
+import { ThinkingModal } from './thinking-modal.js';
 import { TuiScreen } from './screen.js';
 import { SessionsModal } from './sessions-modal.js';
 import { ConnectWizardModal } from './wizard-modal.js';
@@ -173,7 +175,7 @@ export class TuiApp {
     this.state.config.defaultModels[next.id] = this.state.model;
     this.state.config.setupCompleted = true;
     this.state.meta =
-      metaObj || (await getModelMetadata(next, this.state.model, resolveApiKey(next, this.state.config)));
+      metaObj || (await getModelMetadata(next, this.state.model, resolveApiKey(next, this.state.config), this.state.config));
     await saveConfig(this.state.config);
     this.pushNotice('ok', `Connected ${next.label} · ${this.state.model}`);
   }
@@ -217,7 +219,8 @@ export class TuiApp {
       this.state.meta = await getModelMetadata(
         this.state.provider,
         this.state.model,
-        resolveApiKey(this.state.provider, this.state.config)
+        resolveApiKey(this.state.provider, this.state.config),
+        this.state.config
       );
     }
     this.refreshTranscriptFromMessages();
@@ -577,7 +580,9 @@ export class TuiApp {
 
       case '/model':
       case '/models':
-        if (arg && !arg.includes('--refresh')) {
+        if (arg === 'add' || arg === 'custom') {
+          this.activeModal = new CustomModelModal(this, { modelId: '' });
+        } else if (arg && !arg.includes('--refresh')) {
           await this.applyProviderAndModel(this.state.provider.id, arg, null);
         } else {
           this.activeModal = new ModelsPickerModal(this);
@@ -604,9 +609,15 @@ export class TuiApp {
         return;
 
       case '/thinking':
-        this.state.config.showThinking = !this.state.config.showThinking;
-        await saveConfig(this.state.config);
-        this.pushNotice('info', `Thinking display: ${this.state.config.showThinking ? 'expanded' : 'compact'}`);
+        if (arg === 'display' || arg === 'on' || arg === 'off') {
+          if (arg === 'on') this.state.config.showThinking = true;
+          else if (arg === 'off') this.state.config.showThinking = false;
+          else this.state.config.showThinking = !this.state.config.showThinking;
+          await saveConfig(this.state.config);
+          this.pushNotice('info', `Thinking display: ${this.state.config.showThinking ? 'expanded' : 'compact'}`);
+        } else {
+          this.activeModal = new ThinkingModal(this);
+        }
         return;
 
       case '/permissions': {

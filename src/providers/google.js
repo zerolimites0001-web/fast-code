@@ -31,6 +31,7 @@ export async function streamGoogle({
   tools,
   temperature,
   maxTokens,
+  thinkingConfig,
   signal,
   onText,
   onThinking,
@@ -113,6 +114,14 @@ export async function streamGoogle({
     generationConfig: {
       ...(temperature != null ? { temperature } : {}),
       ...(maxTokens ? { maxOutputTokens: maxTokens } : {}),
+      ...(thinkingConfig?.kind === 'google' && thinkingConfig.thinkingBudget != null
+        ? {
+            thinkingConfig: {
+              thinkingBudget: Number(thinkingConfig.thinkingBudget),
+              includeThoughts: Number(thinkingConfig.thinkingBudget) !== 0,
+            },
+          }
+        : {}),
     },
   };
 

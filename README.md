@@ -53,6 +53,8 @@ Most agent CLIs drag in hundreds of megabytes of dependencies and take a second 
 | 🎯 | **Modes & permissions** | Plan/Build agent modes; `ask`, `auto-edit`, and `yolo` permission levels. |
 | 📝 | **Project memory** | `SYSTEM.md` becomes the operator system prompt; `AGENTS.md` / `CLAUDE.md` are layered as project memory. Everything is unlimited and reloaded on every turn. |
 | 🧵 | **Compact conversations** | `/compact` summarizes long sessions so you do not blow the context window. |
+| 🧩 | **Custom model IDs** | Register any model ID per provider, with auto-fetched metadata or manual context/output values. |
+| 🧠 | **Thinking levels** | `/thinking` opens a wizard with the model's real levels (Anthropic budgets, Gemini budgets, OpenAI effort). |
 | 🎨 | **Hand-built UI** | ANSI markdown renderer, colored diffs, floating slash menu, modal compositor. |
 | 🪶 | **Sessions stay local** | Config, keys, cache, and history live in `~/.fast-code`. |
 
@@ -303,6 +305,55 @@ Run `/memory` in the TUI — it reloads from disk and prints every path with its
 `bash` returns up to **50,000 characters** of stdout/stderr directly to the model.
 
 If a command produces more than that, the complete output (stdout + stderr + exit code) is written to a temporary file under `<tmp>/fast-code/output/`, and the transcript receives a preview plus the exact file path so you can open it with `read_file` or `bash`. Nothing is lost.
+
+---
+
+## 🧩 Custom model IDs
+
+Some providers expose models through `/models` that their API accepts but does not advertise. fast-code lets you register them per provider:
+
+- **Ctrl+P** → model picker → `Ctrl+N`, or run **`/model add`**
+- Type the **Model ID** exactly as the API expects it
+- **Ctrl+F** pulls metadata from models.dev / OpenRouter / the provider catalog
+- Or set **context tokens** and **max output** manually
+- Enter saves the override and activates the model
+
+Saved overrides live in `~/.fast-code/config.json` under `customModels` and always win over catalog metadata:
+
+```json
+{
+  "customModels": {
+    "openrouter": {
+      "vendor/model:exacto": {
+        "contextLength": 128000,
+        "maxOutputTokens": 16384,
+        "reasoning": true
+      }
+    }
+  }
+}
+```
+
+Custom models show a `[custom]` badge in the picker. `Ctrl+D` inside the form removes an override.
+
+---
+
+## 🧠 Thinking levels
+
+`/thinking` opens a wizard with the levels the active model actually supports:
+
+| Provider | Levels |
+|---|---|
+| Anthropic | Off · Light (~2k) · Medium (~8k) · Deep (~16k) · Max (model ceiling) via `budget_tokens` |
+| Gemini | Auto · Off (0) · Light (1k) · Medium (8k) · Deep (24k/32k) via `thinkingBudget` |
+| OpenAI o-series / GPT-5 | Auto · Minimal · Low · Medium · High via `reasoning_effort` |
+| OpenRouter reasoning models | Auto · Low · Medium · High via `reasoning.effort` |
+| NVIDIA NIM / vLLM | Nemotron (`enable_thinking`), Qwen3, GLM, Kimi, MiniMax, DeepSeek V3/V4 via `chat_template_kwargs` |
+| Always-on reasoners (R1, QwQ) | Always on (no level control) |
+
+Detection uses provider metadata first and a built-in family map second, so models like **Nemotron 3.5 Super VL** are recognized even when NVIDIA's `/models` endpoint omits the reasoning flag. If a model is still missed, register it with `/model add` and set `Reasoning: yes`.
+
+Select a level and press Enter — it is saved per provider/model in `config.thinkingLevels` and sent on every request. Press `d` inside the wizard to toggle whether thinking blocks are displayed (`/thinking display` also works).
 
 ---
 

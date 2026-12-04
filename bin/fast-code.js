@@ -13,7 +13,7 @@ try {
 const args = process.argv.slice(2);
 
 if (args.includes('-v') || args.includes('--version')) {
-  console.log('fast-code v0.3.3');
+  console.log('fast-code v0.4.0');
   process.exit(0);
 }
 
@@ -136,7 +136,7 @@ async function main() {
     loadProjectMemory(cwd),
     loadSystemMd(cwd),
     getQuickGitInfo(cwd),
-    getModelMetadata(provider, model, apiKey),
+    getModelMetadata(provider, model, apiKey, config),
     readPipedStdin(),
     listSessions(50),
   ]);

@@ -245,7 +245,7 @@ async function switchProvider(arg, state, askLine) {
   state.config.activeProvider = next.id;
   state.model = state.config.defaultModels?.[next.id] || next.defaultModel;
   state.config.activeModel = state.model;
-  state.meta = await getModelMetadata(next, state.model, resolveApiKey(next, state.config));
+  state.meta = await getModelMetadata(next, state.model, resolveApiKey(next, state.config), state.config);
   await saveConfig(state.config);
 
   console.log(paint(c.green, `✓ Switched to ${next.label} (${state.model})`));
@@ -362,7 +362,7 @@ async function applyModel(modelId, metaObj, state) {
   state.model = modelId;
   state.config.activeModel = modelId;
   state.config.defaultModels[state.provider.id] = modelId;
-  state.meta = metaObj || (await getModelMetadata(state.provider, modelId, resolveApiKey(state.provider, state.config)));
+  state.meta = metaObj || (await getModelMetadata(state.provider, modelId, resolveApiKey(state.provider, state.config), state.config));
   await saveConfig(state.config);
   console.log(paint(c.green, `✓ Active model: ${modelId}`));
 }
@@ -376,7 +376,7 @@ async function showModelMeta(state) {
     const found = models.find((m) => m.id === state.model);
     if (found) state.meta = found;
   } catch {
-    state.meta = await getModelMetadata(state.provider, state.model, apiKey);
+    state.meta = await getModelMetadata(state.provider, state.model, apiKey, state.config);
   }
   spin.stop();
 

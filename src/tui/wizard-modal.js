@@ -1,4 +1,5 @@
 import { fetchProviderModels } from '../providers/metadata.js';
+import { mergeCustomModels } from '../providers/custom-models.js';
 import { listAllProviders, resolveApiKey, resolveProvider } from '../providers/registry.js';
 import { saveConfig } from '../storage/config.js';
 import { formatModelPricing, formatTokens, truncateAnsi } from '../utils/format.js';
@@ -170,7 +171,8 @@ export class ConnectWizardModal {
 
     try {
       const models = await fetchProviderModels(p, keyToUse, { force: true });
-      this.models = models.length ? models : p.defaultModel ? [{ id: p.defaultModel, name: p.defaultModel }] : [];
+      const merged = mergeCustomModels(models, this.app.state.config, p.id);
+      this.models = merged.length ? merged : p.defaultModel ? [{ id: p.defaultModel, name: p.defaultModel }] : [];
       const curDefault = this.app.state.config.defaultModels?.[p.id] || p.defaultModel;
       const foundIdx = this.models.findIndex((m) => m.id === curDefault);
       this.modelIdx = foundIdx >= 0 ? foundIdx : 0;
@@ -178,7 +180,7 @@ export class ConnectWizardModal {
       this.step = 'pick-model';
     } catch (err) {
       if (p.defaultModel && !p.requiresKey) {
-        this.models = [{ id: p.defaultModel, name: p.defaultModel }];
+        this.models = mergeCustomModels([{ id: p.defaultModel, name: p.defaultModel }], this.app.state.config, p.id);
         this.step = 'pick-model';
       } else {
         this.errorMsg = `Connection failed: ${err.message}`;

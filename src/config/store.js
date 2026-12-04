@@ -18,6 +18,8 @@ const DEFAULT_CONFIG = {
   defaultModels: {},
   providerOverrides: {},
   customProviders: {},
+  customModels: {},
+  thinkingLevels: {},
 };
 
 export function loadConfigSync() {
@@ -31,6 +33,8 @@ export function loadConfigSync() {
       defaultModels: { ...DEFAULT_CONFIG.defaultModels, ...(parsed.defaultModels || {}) },
       providerOverrides: { ...DEFAULT_CONFIG.providerOverrides, ...(parsed.providerOverrides || {}) },
       customProviders: { ...DEFAULT_CONFIG.customProviders, ...(parsed.customProviders || {}) },
+      customModels: { ...DEFAULT_CONFIG.customModels, ...(parsed.customModels || {}) },
+      thinkingLevels: { ...DEFAULT_CONFIG.thinkingLevels, ...(parsed.thinkingLevels || {}) },
     };
   } catch {
     return { ...DEFAULT_CONFIG };

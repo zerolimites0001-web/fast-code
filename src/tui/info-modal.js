@@ -1,4 +1,5 @@
 import { formatModelPricing, formatTokens, truncateAnsi } from '../utils/format.js';
+import { getActiveThinking } from '../providers/thinking.js';
 import { compositeCenteredModal } from './overlay-base.js';
 import { c, paint } from './theme.js';
 
@@ -28,15 +29,19 @@ export function buildMetaModal(state) {
   const p = state.provider;
   const usedTok = (state.usage?.inputTokens || 0) + (state.usage?.outputTokens || 0);
   const priceStr = m.pricing ? formatModelPricing(m.pricing, ' /1M (in/out)') : 'unavailable';
+  const think = getActiveThinking(state.config, p, state.model, m);
+  const thinkStr = think.info.supported
+    ? `${think.level?.label || 'auto'} (${think.info.kind})`
+    : 'not advertised';
 
   const lines = [
     `${paint(c.muted, 'Provider:    ')} ${paint(c.accent + c.bold, p.label)} (${p.protocol})`,
     `${paint(c.muted, 'Endpoint:    ')} ${p.baseUrl}`,
-    `${paint(c.muted, 'Model ID:    ')} ${paint(c.bright + c.bold, m.id || state.model)}`,
+    `${paint(c.muted, 'Model ID:    ')} ${paint(c.bright + c.bold, m.id || state.model)}${m.custom ? paint(c.brand, ' [custom]') : ''}`,
     `${paint(c.muted, 'Context:     ')} ${m.contextLength ? `${m.contextLength.toLocaleString()} tokens (used ${formatTokens(usedTok)})` : `unknown (used ${formatTokens(usedTok)})`}`,
     `${paint(c.muted, 'Max Output:  ')} ${m.maxOutputTokens ? `${m.maxOutputTokens.toLocaleString()} tokens` : 'unknown'}`,
     `${paint(c.muted, 'Vision:      ')} ${m.vision ? paint(c.ok, 'supported (read_image / read_gif)') : 'text/metadata'}`,
-    `${paint(c.muted, 'Reasoning:   ')} ${m.reasoning ? paint(c.violet, 'supported') : 'standard'}`,
+    `${paint(c.muted, 'Reasoning:   ')} ${m.reasoning ? paint(c.violet, 'supported') : 'standard'} ${paint(c.muted, '·')} ${paint(c.violet, thinkStr)}`,
     `${paint(c.muted, 'Pricing:     ')} ${priceStr}`,
   ];
   if (m.description) {
@@ -58,6 +63,8 @@ export function buildHelpModal() {
     ['/new', 'Start a fresh blank session'],
     ['/mcp', 'Manage MCP servers (Exa, Parallel, custom URL/token)'],
     ['/mode', 'Switch between Plan and Build mode'],
+    ['/model add', 'Register a custom model ID + manual context/output'],
+    ['/thinking', 'Wizard: real thinking levels for the active model'],
     ['/compact', 'Open Compact Context box & summarize history'],
     ['/permissions', 'Mode: strict | ask | auto-edit | yolo'],
     ['/init', 'Generate AGENTS.md for current project'],

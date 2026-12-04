@@ -5,6 +5,7 @@ import { createSessionRecord, saveSession } from '../storage/sessions.js';
 import { executeTool, getActiveToolDefinitions, isToolAllowedInMode, needsPermission } from '../tools/index.js';
 import { formatTokens } from '../utils/format.js';
 import { buildSystemPrompt, refreshProjectContext } from './memory.js';
+import { getActiveThinking } from '../providers/thinking.js';
 
 const MAX_AGENT_STEPS = 25;
 const MAX_SUBAGENT_STEPS = 10;
@@ -93,6 +94,12 @@ async function runSingleSubagent(parentState, task, signal, hooks) {
   });
 
   const subMessages = [{ role: 'user', content: task.prompt }];
+  const subThinking = getActiveThinking(
+    parentState.config,
+    parentState.provider,
+    parentState.model,
+    parentState.meta
+  );
   const systemPrompt = [
     `You are a focused subagent (${role}) spawned by fast-code in ${parentState.cwd}.`,
     `Complete the assigned subtask accurately using available tools and return a concise, factual summary.`,
@@ -114,6 +121,7 @@ async function runSingleSubagent(parentState, task, signal, hooks) {
       tools,
       temperature: parentState.config.temperature,
       maxTokens: parentState.config.maxTokens,
+      thinkingConfig: subThinking.request,
       signal,
     });
 
@@ -197,6 +205,8 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         mcpTools,
       });
 
+      const activeThinking = getActiveThinking(state.config, state.provider, state.model, state.meta);
+
       hooks.onStatus?.(step === 0 ? 'Thinking' : 'Continuing', state.agentMode.toUpperCase());
       const assistantView = hooks.onAssistantStart?.() || null;
 
@@ -209,6 +219,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         tools: activeTools,
         temperature: state.config.temperature,
         maxTokens: state.config.maxTokens,
+        thinkingConfig: activeThinking.request,
         signal: abortCtrl.signal,
         onThinking: (chunk) => {
           hooks.onAssistantThinking?.(assistantView, chunk);

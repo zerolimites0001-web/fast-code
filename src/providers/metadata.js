@@ -1,4 +1,5 @@
 import { loadCache, saveCache } from '../storage/cache.js';
+import { isReasoningModelId } from './thinking.js';
 
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 9000;
@@ -271,12 +272,17 @@ function enrichModelMetadata(providerId, model, modelsDev, openRouter) {
       model.maxOutputTokens || mdExact?.maxOutputTokens || orExact?.maxOutputTokens || fb?.maxOutputTokens || null,
     pricing,
     vision: model.vision ?? mdExact?.vision ?? orExact?.vision ?? fb?.vision ?? false,
-    reasoning: model.reasoning ?? mdExact?.reasoning ?? orExact?.reasoning ?? fb?.reasoning ?? false,
+    reasoning:
+      Boolean(model.reasoning) ||
+      Boolean(mdExact?.reasoning) ||
+      Boolean(orExact?.reasoning) ||
+      Boolean(fb?.reasoning) ||
+      isReasoningModelId(model.id),
     description: model.description || orExact?.description || '',
   };
 }
 
-export async function getModelMetadata(provider, modelId, apiKey) {
+export async function getModelMetadata(provider, modelId, apiKey, config = null) {
   const cache = await getCache();
   const key = `${provider.id}:${provider.baseUrl}`;
   const cachedList = cache.providers?.[key] || [];
@@ -293,7 +299,19 @@ export async function getModelMetadata(provider, modelId, apiKey) {
     fetchProviderModels(provider, apiKey).catch(() => {});
   }
 
-  return enrichModelMetadata(provider.id, found || { id: modelId }, modelsDev, openRouter);
+  const enriched = enrichModelMetadata(provider.id, found || { id: modelId }, modelsDev, openRouter);
+
+  // A custom model registration always wins over catalog metadata.
+  const custom = config?.customModels?.[provider.id]?.[modelId];
+  if (custom) {
+    if (custom.contextLength) enriched.contextLength = Number(custom.contextLength) || enriched.contextLength;
+    if (custom.maxOutputTokens) enriched.maxOutputTokens = Number(custom.maxOutputTokens) || enriched.maxOutputTokens;
+    if (typeof custom.reasoning === 'boolean') enriched.reasoning = custom.reasoning;
+    if (typeof custom.vision === 'boolean') enriched.vision = custom.vision;
+    enriched.custom = true;
+  }
+
+  return enriched;
 }
 
 export function estimateCost(meta, usage) {

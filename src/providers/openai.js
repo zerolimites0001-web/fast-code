@@ -54,6 +54,7 @@ export async function streamOpenAI({
   tools,
   temperature,
   maxTokens,
+  thinkingConfig,
   signal,
   onText,
   onThinking,
@@ -125,6 +126,24 @@ export async function streamOpenAI({
   };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
+  const reasoningEffort = thinkingConfig?.kind === 'effort' || thinkingConfig?.kind === 'openrouter' ? thinkingConfig.effort : null;
+  const reasoningBody = reasoningEffort
+    ? provider.id === 'openrouter'
+      ? { reasoning: { effort: reasoningEffort } }
+      : { reasoning_effort: reasoningEffort }
+    : {};
+  const nimBody =
+    thinkingConfig?.kind === 'nim'
+      ? {
+          ...(thinkingConfig.chatTemplateKwargs
+            ? { chat_template_kwargs: thinkingConfig.chatTemplateKwargs }
+            : {}),
+          ...(thinkingConfig.reasoningEffort
+            ? { reasoning_effort: thinkingConfig.reasoningEffort }
+            : {}),
+        }
+      : {};
+
   const baseBody = {
     model,
     messages: apiMessages,
@@ -132,6 +151,8 @@ export async function streamOpenAI({
     ...(openaiTools ? { tools: openaiTools, tool_choice: 'auto' } : {}),
     ...(temperature != null ? { temperature } : {}),
     ...(maxTokens ? { max_tokens: maxTokens } : {}),
+    ...reasoningBody,
+    ...nimBody,
   };
 
   const url = `${provider.baseUrl}/chat/completions`;
@@ -144,9 +165,14 @@ export async function streamOpenAI({
 
   if (!res.ok && res.status === 400) {
     const errTxt = await res.text().catch(() => '');
-    if (/stream_options|temperature/i.test(errTxt)) {
+    if (/stream_options|temperature|reasoning|chat_template_kwargs/i.test(errTxt)) {
       const retryBody = { ...baseBody };
       if (/temperature/i.test(errTxt)) delete retryBody.temperature;
+      if (/reasoning|chat_template_kwargs/i.test(errTxt)) {
+        delete retryBody.reasoning_effort;
+        delete retryBody.reasoning;
+        delete retryBody.chat_template_kwargs;
+      }
       res = await fetch(url, {
         method: 'POST',
         headers,
