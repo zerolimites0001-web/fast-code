@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="500" viewBox="0 0 1600 500" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1600" y2="500" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#07090c"/>
+      <stop offset="0.5" stop-color="#0b0f14"/>
+      <stop offset="1" stop-color="#06080a"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(1180 200) rotate(20) scale(620 380)">
+      <stop stop-color="#22d3ee" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(980 430) rotate(-30) scale(560 300)">
+      <stop stop-color="#a3e635" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#a3e635" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowC" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(250 60) rotate(35) scale(480 280)">
+      <stop stop-color="#8b5cf6" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="word" x1="110" y1="180" x2="760" y2="290" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff"/>
+      <stop offset="0.62" stop-color="#a3e635"/>
+      <stop offset="1" stop-color="#22d3ee"/>
+    </linearGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1600" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a3e635" stop-opacity="0"/>
+      <stop offset="0.3" stop-color="#a3e635" stop-opacity="0.9"/>
+      <stop offset="0.7" stop-color="#22d3ee" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#22d3ee" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <filter id="hard" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" stroke="#ffffff" stroke-opacity="0.035" fill="none"/>
+    </pattern>
+  </defs>
+
+  <rect width="1600" height="500" fill="url(#bg)"/>
+  <rect width="1600" height="500" fill="url(#grid)"/>
+  <rect width="1600" height="500" fill="url(#glowA)"/>
+  <rect width="1600" height="500" fill="url(#glowB)"/>
+  <rect width="1600" height="500" fill="url(#glowC)"/>
+
+  <!-- terminal window -->
+  <g transform="translate(940 96)">
+    <rect x="0" y="0" width="520" height="308" rx="16" fill="#0d1117" stroke="#ffffff" stroke-opacity="0.10"/>
+    <rect x="0" y="0" width="520" height="34" rx="16" fill="#111821"/>
+    <rect x="0" y="18" width="520" height="16" fill="#111821"/>
+    <circle cx="24" cy="17" r="5" fill="#ff5f57"/>
+    <circle cx="42" cy="17" r="5" fill="#febc2e"/>
+    <circle cx="60" cy="17" r="5" fill="#28c840"/>
+    <text x="260" y="21" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="11"
+      fill="#7d8590" letter-spacing="1">~/projects/app — fast-code</text>
+
+    <g font-family="Menlo, Consolas, 'Courier New', monospace" font-size="15">
+      <text x="28" y="72" fill="#7d8590">❯</text>
+      <text x="50" y="72" fill="#e6edf3">fc -c</text>
+      <text x="28" y="104" fill="#a3e635">● read_file</text>
+      <text x="130" y="104" fill="#8b949e">src/core/agent.js</text>
+      <text x="28" y="136" fill="#a3e635">● grep</text>
+      <text x="96" y="136" fill="#8b949e">"tool_use"</text>
+      <text x="28" y="168" fill="#a3e635">● edit_file</text>
+      <text x="138" y="168" fill="#8b949e">src/providers/openai.js</text>
+      <text x="28" y="206" fill="#22d3ee">▍</text>
+      <text x="44" y="206" fill="#e6edf3">Patched the SSE parser and</text>
+      <text x="44" y="230" fill="#e6edf3">preserved reasoning_content.</text>
+      <text x="44" y="254" fill="#8b949e">3 files changed · 128 ms</text>
+    </g>
+    <circle cx="500" cy="72" r="3" fill="#a3e635">
+      <animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite"/>
+    </circle>
+  </g>
+
+  <!-- bolt -->
+  <g transform="translate(806 196)" filter="url(#hard)">
+    <path d="M28 0L0 44h20l-6 44 36-56H28l8-32z" fill="#a3e635"/>
+  </g>
+
+  <!-- wordmark -->
+  <text x="108" y="272" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="104"
+    font-weight="800" letter-spacing="-4" fill="url(#word)">fast-code</text>
+  <text x="112" y="330" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17"
+    font-weight="500" letter-spacing="6.5" fill="#9aa4b2">ZERO-DEPENDENCY AI CODING AGENT</text>
+  <text x="112" y="358" font-family="Menlo, Consolas, monospace" font-size="14"
+    letter-spacing="1" fill="#5f6b78">TUI · CLI · PROVIDER WIZARD · MCP · SESSIONS</text>
+
+  <rect x="112" y="384" width="300" height="2" fill="url(#rule)"/>
+
+  <text x="1492" y="448" text-anchor="end" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif"
+    font-size="14" letter-spacing="3" fill="#6b7684">PURE JS · MIT</text>
+
+  <rect x="0.5" y="0.5" width="1599" height="499" stroke="#ffffff" stroke-opacity="0.05"/>
+</svg>

@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Syntax check (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 20, 22, 24]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Validate every source file
+        run: npm run check
+
+  smoke:
+    name: CLI smoke test
+    runs-on: ubuntu-latest
+    needs: check
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Version and help resolve
+        run: |
+          node bin/fast-code.js --version
+          node bin/fast-code.js --help
+
+      - name: Headless mode rejects a missing prompt on non-TTY
+        run: |
+          if node bin/fast-code.js </dev/null; then
+            echo "Expected non-TTY run without a prompt to fail"
+            exit 1
+          fi
+          echo "Non-TTY guard works ✅"

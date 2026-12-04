@@ -1,0 +1,75 @@
+name: Bug report
+description: Report unexpected behavior
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The more detail you share, the faster it gets fixed ⚡
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the actual behavior and what you expected instead.
+      placeholder: "Pressing Ctrl+P opens the model picker, but the list stays empty..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `fc --provider openrouter`
+        2. Press Ctrl+P
+        3. ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      options:
+        - Anthropic
+        - OpenAI
+        - Google Gemini
+        - NVIDIA NIM
+        - DeepSeek
+        - OpenRouter
+        - Groq
+        - xAI
+        - Mistral
+        - Ollama
+        - Custom
+        - Not applicable
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Node version, terminal emulator, and fast-code version
+      placeholder: "Linux · Node 22 · Kitty · fast-code 0.3.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / error output
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I searched existing issues and this is not a duplicate
+          required: true
+        - label: I removed API keys and personal data from the logs
+          required: true

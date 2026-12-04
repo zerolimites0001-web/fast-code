@@ -1,0 +1,35 @@
+# Dependencies (fast-code has none, but keep this for safety)
+node_modules/
+package-lock.json
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local config / sessions / caches
+.fast-code/
+*.log
+logs/
+tmp/
+.tmp/
+
+# Build and coverage
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~

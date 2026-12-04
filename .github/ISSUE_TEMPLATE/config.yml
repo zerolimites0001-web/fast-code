@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🔒 Security vulnerability
+    url: https://github.com/zerolimites0001-web/fast-code/security/advisories/new
+    about: Report security issues privately, not in a public issue.
+  - name: 💬 Questions and ideas
+    url: https://github.com/zerolimites0001-web/fast-code/discussions
+    about: Ask questions, share setups, and discuss ideas.

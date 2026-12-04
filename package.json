@@ -1,0 +1,47 @@
+{
+  "name": "fast-code",
+  "version": "0.3.0",
+  "description": "Ultra-fast, zero-dependency pure JS AI coding agent TUI/CLI inspired by Claude Code",
+  "type": "module",
+  "bin": {
+    "fast-code": "./bin/fast-code.js",
+    "fc": "./bin/fast-code.js",
+    "fastc": "./bin/fast-code.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "author": "zerolimites0001-web",
+  "license": "MIT",
+  "homepage": "https://github.com/zerolimites0001-web/fast-code#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zerolimites0001-web/fast-code.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zerolimites0001-web/fast-code/issues"
+  },
+  "keywords": [
+    "ai",
+    "coding-agent",
+    "tui",
+    "cli",
+    "claude-code",
+    "zero-dependency",
+    "llm",
+    "terminal",
+    "mcp",
+    "agent"
+  ],
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/fast-code.js",
+    "check": "node scripts/check.mjs",
+    "test": "node scripts/check.mjs"
+  }
+}

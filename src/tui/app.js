@@ -1,0 +1,737 @@
+import { runAgentTurn, summarizeToolArgs } from '../core/agent.js';
+import { getModelMetadata } from '../providers/metadata.js';
+import { hasAnyConfiguredProvider, resolveApiKey, resolveProvider } from '../providers/registry.js';
+import { saveConfig } from '../storage/config.js';
+import { createSessionRecord, listSessions, saveSession } from '../storage/sessions.js';
+import { CompactModal } from './compact-modal.js';
+import {
+  renderHeaderBar,
+  renderPermissionBar,
+  renderTranscript,
+  renderWelcomeLines,
+} from './components.js';
+import { buildHelpModal, buildMetaModal } from './info-modal.js';
+import { ComposerState, renderComposerBox, renderSlashPopup } from './input.js';
+import { parseKeySequence } from './keys.js';
+import { McpModal } from './mcp-modal.js';
+import { ModelsPickerModal } from './models-modal.js';
+import { TuiScreen } from './screen.js';
+import { SessionsModal } from './sessions-modal.js';
+import { ConnectWizardModal } from './wizard-modal.js';
+
+export function buildTranscriptFromMessages(messages) {
+  const items = [];
+  for (const m of messages || []) {
+    if (m.role === 'user') {
+      items.push({ type: 'user', text: m.content });
+    } else if (m.role === 'assistant') {
+      if (m.content || m.thinking) {
+        items.push({
+          type: 'assistant',
+          text: m.content || '',
+          thinking: m.thinking || '',
+          thinkingChars: (m.thinking || '').length,
+          usageLine: '',
+        });
+      }
+      for (const tc of m.toolCalls || []) {
+        items.push({
+          type: 'tool',
+          id: tc.id,
+          name: tc.name,
+          summary: summarizeToolArgs(tc.name, tc.args),
+          status: 'ok',
+          resultLine: 'completed',
+        });
+      }
+    } else if (m.role === 'tool') {
+      const match = [...items].reverse().find((x) => x.type === 'tool' && x.id === m.toolCallId);
+      if (match) {
+        match.status = m.isError ? 'error' : 'ok';
+        match.resultLine = String(m.content || '').split('\n')[0];
+      }
+    }
+  }
+  return items;
+}
+
+export const TRANSCRIPT_CHUNK = 60; // messages per load window (fast resume on long chats)
+
+export class TuiApp {
+  constructor(state, { startupMs, sessionCount = 0 } = {}) {
+    this.state = state;
+    this.startupMs = startupMs || 0;
+    this.sessionCount = sessionCount;
+    this.screen = new TuiScreen();
+    this.composer = new ComposerState();
+    this.loadedFrom = 0;
+    this.lastMaxScroll = undefined;
+    this.refreshTranscriptFromMessages();
+    this.activeModal = null;
+    this.pendingPermission = null;
+    this.busyState = null;
+    this.tick = 0;
+    this.animTimer = null;
+    this.exitResolver = null;
+    this._renderPending = false;
+  }
+
+  refreshTranscriptFromMessages() {
+    const msgs = this.state.messages || [];
+    this.loadedFrom = Math.max(0, msgs.length - TRANSCRIPT_CHUNK);
+    this.transcript = buildTranscriptFromMessages(msgs.slice(this.loadedFrom));
+    this.scrollOffset = 0;
+  }
+
+  // Prepend older messages when the user scrolls up to the top of what is loaded
+  loadOlderChunk() {
+    if (!this.loadedFrom || this.loadedFrom <= 0) return false;
+    const from = Math.max(0, this.loadedFrom - TRANSCRIPT_CHUNK);
+    const older = buildTranscriptFromMessages(this.state.messages.slice(from, this.loadedFrom));
+    this.transcript = [...older, ...this.transcript];
+    this.loadedFrom = from;
+    return true;
+  }
+
+  maybeLoadOlder() {
+    if (this.lastMaxScroll !== undefined && this.scrollOffset >= this.lastMaxScroll - 1) {
+      if (this.loadOlderChunk()) this.scrollOffset += 1;
+    }
+  }
+
+  async start() {
+    this.screen.onResize = () => this.render();
+    this.screen.onKeyData = (buf) => {
+      this.handleRawInput(buf).catch((err) => {
+        this.pushNotice('error', err.message);
+      });
+    };
+
+    this.screen.enter();
+    this.startAnimLoop();
+
+    if (!hasAnyConfiguredProvider(this.state.config)) {
+      this.activeModal = new ConnectWizardModal(this);
+    }
+
+    // Sync MCP servers (Exa, Parallel, custom) silently in background on startup
+    this.state.mcpManager?.syncFromConfig(this.state.config).then(() => {
+      this.scheduleRender();
+    }).catch(() => {});
+
+    this.render();
+
+    return new Promise((resolve) => {
+      this.exitResolver = resolve;
+    });
+  }
+
+  shutdown() {
+    if (this.animTimer) clearInterval(this.animTimer);
+    this.state.mcpManager?.closeAll();
+    this.screen.leave();
+    this.exitResolver?.();
+  }
+
+  startAnimLoop() {
+    this.animTimer = setInterval(() => {
+      if (
+        this.busyState ||
+        this.activeModal?.step === 'testing' ||
+        this.activeModal?.loading ||
+        this.activeModal?.running
+      ) {
+        this.tick++;
+        this.render();
+      }
+    }, 80);
+  }
+
+  scheduleRender() {
+    if (this._renderPending) return;
+    this._renderPending = true;
+    queueMicrotask(() => {
+      this._renderPending = false;
+      this.render();
+    });
+  }
+
+  pushNotice(level, text) {
+    this.transcript.push({ type: 'notice', level, text });
+    this.scrollOffset = 0;
+    this.scheduleRender();
+  }
+
+  async applyProviderAndModel(providerId, modelId, metaObj = null) {
+    const next = resolveProvider(providerId, this.state.config);
+    if (!next) return;
+    this.state.provider = next;
+    this.state.model = modelId || next.defaultModel;
+    this.state.config.activeProvider = next.id;
+    this.state.config.activeModel = this.state.model;
+    this.state.config.defaultModels[next.id] = this.state.model;
+    this.state.config.setupCompleted = true;
+    this.state.meta =
+      metaObj || (await getModelMetadata(next, this.state.model, resolveApiKey(next, this.state.config)));
+    await saveConfig(this.state.config);
+    this.pushNotice('ok', `Connected ${next.label} · ${this.state.model}`);
+  }
+
+  async setAgentMode(mode) {
+    const next = mode === 'plan' ? 'plan' : 'build';
+    this.state.agentMode = next;
+    this.state.config.agentMode = next;
+    await saveConfig(this.state.config);
+    this.pushNotice(
+      'info',
+      next === 'plan'
+        ? 'Switched to PLAN mode (read-only planning directly in chat).'
+        : 'Switched to BUILD mode (full edit/bash tools enabled).'
+    );
+  }
+
+  async startNewSession() {
+    this.state.session = createSessionRecord({
+      cwd: this.state.cwd,
+      providerId: this.state.provider.id,
+      model: this.state.model,
+    });
+    this.state.messages = [];
+    this.state.usage = this.state.session.usage;
+    this.transcript = [];
+    this.loadedFrom = 0;
+    this.scrollOffset = 0;
+    const all = await listSessions(50);
+    this.sessionCount = all.length;
+    this.render();
+  }
+
+  async resumeSession(session) {
+    this.state.session = session;
+    this.state.messages = session.messages || [];
+    this.state.usage = session.usage || { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 };
+    if (session.providerId && resolveProvider(session.providerId, this.state.config)) {
+      this.state.provider = resolveProvider(session.providerId, this.state.config);
+      this.state.model = session.model || this.state.provider.defaultModel;
+      this.state.meta = await getModelMetadata(
+        this.state.provider,
+        this.state.model,
+        resolveApiKey(this.state.provider, this.state.config)
+      );
+    }
+    this.refreshTranscriptFromMessages();
+    this.pushNotice('ok', `Resumed session "${session.title}"`);
+  }
+
+  async handleRawInput(buf) {
+    const events = parseKeySequence(buf);
+    for (const ev of events) {
+      await this.handleKeyEvent(ev);
+    }
+    this.render();
+  }
+
+  async handleKeyEvent(ev) {
+    // 1. Permission prompt intercepts keys first
+    if (this.pendingPermission) {
+      if (ev.name === 'y' || ev.name === 'enter' || (ev.name === 'text' && ev.text.toLowerCase() === 'y')) {
+        this.resolvePermission('yes');
+      } else if (ev.name === 'a' || (ev.name === 'text' && ev.text.toLowerCase() === 'a')) {
+        this.resolvePermission('always');
+      } else if (ev.name === 'n' || ev.name === 'escape' || (ev.name === 'text' && ev.text.toLowerCase() === 'n')) {
+        this.resolvePermission('no');
+      } else if (ev.ctrl && ev.name === 'c') {
+        this.resolvePermission('no');
+        this.state.abortController?.abort();
+      }
+      return;
+    }
+
+    // 2. Active modal intercepts keys
+    if (this.activeModal) {
+      if (ev.ctrl && ev.name === 'c') {
+        this.activeModal = null;
+        return;
+      }
+      const res = await this.activeModal.handleKey(ev);
+      if (res === 'close') this.activeModal = null;
+      return;
+    }
+
+    // 3. Esc or Ctrl+C interrupts active generation!
+    if (ev.name === 'escape' && this.busyState) {
+      this.state.abortController?.abort();
+      return;
+    }
+    if (ev.ctrl && ev.name === 'c') {
+      if (this.busyState) {
+        this.state.abortController?.abort();
+      } else {
+        this.shutdown();
+      }
+      return;
+    }
+
+    // 4. Global shortcuts
+    if (ev.ctrl && ev.name === 'k') {
+      this.activeModal = new ConnectWizardModal(this);
+      return;
+    }
+    if (ev.ctrl && ev.name === 'p') {
+      this.activeModal = new ModelsPickerModal(this);
+      return;
+    }
+    if (ev.ctrl && ev.name === 'r') {
+      this.activeModal = new SessionsModal(this);
+      return;
+    }
+    if (ev.ctrl && ev.name === 't') {
+      this.state.config.showThinking = !this.state.config.showThinking;
+      await saveConfig(this.state.config);
+      return;
+    }
+    if (ev.ctrl && ev.name === 'l') {
+      this.scrollOffset = 0;
+      return;
+    }
+
+    // 5. Transcript scrolling (Mouse wheel, PgUp/PgDn, Shift/Ctrl/Alt + Up/Down)
+    if (ev.name === 'wheelup') {
+      this.scrollOffset += 3;
+      this.maybeLoadOlder();
+      return;
+    }
+    if (ev.name === 'wheeldown') {
+      this.scrollOffset = Math.max(0, this.scrollOffset - 3);
+      return;
+    }
+    if (ev.name === 'pageup') {
+      this.scrollOffset += Math.max(4, Math.floor(this.screen.height * 0.5));
+      this.maybeLoadOlder();
+      return;
+    }
+    if (ev.name === 'pagedown') {
+      this.scrollOffset = Math.max(0, this.scrollOffset - Math.max(4, Math.floor(this.screen.height * 0.5)));
+      return;
+    }
+    if ((ev.name === 'up' && (ev.shift || ev.ctrl || ev.alt)) || (ev.name === 'up' && !this.composer.text && !this.composer.history.length)) {
+      this.scrollOffset += 3;
+      return;
+    }
+    if ((ev.name === 'down' && (ev.shift || ev.ctrl || ev.alt)) || (ev.name === 'down' && !this.composer.text && !this.composer.history.length)) {
+      this.scrollOffset = Math.max(0, this.scrollOffset - 3);
+      return;
+    }
+
+    // 6. Slash popup navigation when typing `/`
+    const slashHits = this.composer.getSlashSuggestions();
+    if (slashHits.length > 0) {
+      if (ev.name === 'up') {
+        this.composer.slashIdx = (this.composer.slashIdx - 1 + slashHits.length) % slashHits.length;
+        return;
+      }
+      if (ev.name === 'down') {
+        this.composer.slashIdx = (this.composer.slashIdx + 1) % slashHits.length;
+        return;
+      }
+      if (ev.name === 'tab') {
+        const picked = slashHits[Math.min(this.composer.slashIdx, slashHits.length - 1)];
+        this.composer.text = picked.cmd + ' ';
+        this.composer.cursor = this.composer.text.length;
+        return;
+      }
+    }
+
+    // Tab (when composer is empty) toggles Plan / Build mode
+    if (ev.name === 'tab' && !this.composer.text && !this.busyState) {
+      await this.setAgentMode(this.state.agentMode === 'plan' ? 'build' : 'plan');
+      return;
+    }
+
+    // 7. Composer editing & paste pill
+    if (ev.name === 'paste') {
+      this.composer.insertPaste(ev.text);
+      return;
+    }
+    if (ev.name === 'enter' && ev.alt) {
+      this.composer.insert('\n');
+      return;
+    }
+    if (ev.name === 'enter') {
+      if (slashHits.length > 0 && !this.composer.text.includes(' ')) {
+        const picked = slashHits[Math.min(this.composer.slashIdx, slashHits.length - 1)];
+        if (picked && this.composer.text !== picked.cmd) {
+          this.composer.text = picked.cmd;
+          this.composer.cursor = picked.cmd.length;
+        }
+      }
+      const { display, expanded } = this.composer.submit();
+      if (!expanded.trim()) return;
+      await this.handleSubmittedInput(expanded.trim(), display.trim());
+      return;
+    }
+    if (ev.name === 'backspace') {
+      this.composer.backspace();
+      return;
+    }
+    if (ev.name === 'delete') {
+      this.composer.del();
+      return;
+    }
+    if (ev.name === 'left') {
+      this.composer.moveLeft();
+      return;
+    }
+    if (ev.name === 'right') {
+      this.composer.moveRight();
+      return;
+    }
+    if (ev.name === 'backspace' && ev.alt) {
+      this.composer.deleteWordBack();
+      return;
+    }
+    if (ev.ctrl && ev.name === 'w') {
+      this.composer.deleteWordBack();
+      return;
+    }
+    if (ev.name === 'left' && (ev.alt || ev.ctrl)) {
+      this.composer.moveWordLeft();
+      return;
+    }
+    if (ev.name === 'right' && (ev.alt || ev.ctrl)) {
+      this.composer.moveWordRight();
+      return;
+    }
+    if (ev.name === 'home' || (ev.ctrl && ev.name === 'a')) {
+      this.composer.moveHome();
+      return;
+    }
+    if (ev.name === 'end' || (ev.ctrl && ev.name === 'e')) {
+      this.composer.moveEnd();
+      return;
+    }
+    if (ev.ctrl && ev.name === 'w') {
+      this.composer.deleteWordBack();
+      return;
+    }
+    if (ev.ctrl && ev.name === 'u') {
+      this.composer.clear();
+      return;
+    }
+    if (ev.name === 'up' && !this.composer.text.includes('\n')) {
+      this.composer.historyPrev();
+      return;
+    }
+    if (ev.name === 'down' && !this.composer.text.includes('\n')) {
+      this.composer.historyNext();
+      return;
+    }
+    if (ev.name === 'text') {
+      if (ev.text.includes('\n') && ev.text.split('\n').length >= 3) {
+        this.composer.insertPaste(ev.text);
+      } else {
+        this.composer.insert(ev.text);
+      }
+    }
+  }
+
+  resolvePermission(decision) {
+    const p = this.pendingPermission;
+    this.pendingPermission = null;
+    p?.resolve(decision);
+    this.scheduleRender();
+  }
+
+  async handleSubmittedInput(expandedText, displayText = expandedText) {
+    if (expandedText.startsWith('/')) {
+      await this.handleSlashCommand(expandedText);
+      return;
+    }
+    if (this.busyState) {
+      this.pushNotice('warn', 'Agent is busy. Press Esc or Ctrl+C to interrupt.');
+      return;
+    }
+
+    this.transcript.push({ type: 'user', text: displayText });
+    this.scrollOffset = 0;
+    this.busyState = { label: 'Thinking', detail: this.state.agentMode.toUpperCase(), startedAt: Date.now() };
+    this.render();
+
+    let activeToolView = null;
+
+    runAgentTurn(this.state, expandedText, {
+      onStatus: (label, detail) => {
+        this.busyState = label ? { label, detail, startedAt: Date.now() } : null;
+        this.scheduleRender();
+      },
+      onAssistantStart: () => {
+        const view = { type: 'assistant', text: '', thinking: '', thinkingChars: 0, usageLine: '' };
+        this.transcript.push(view);
+        return view;
+      },
+      onAssistantThinking: (view, chunk) => {
+        if (!view) return;
+        view.thinking += chunk;
+        view.thinkingChars += chunk.length;
+        if (this.busyState) {
+          this.busyState.label = 'Reasoning';
+          this.busyState.detail = `${view.thinkingChars} chars`;
+        }
+        this.scheduleRender();
+      },
+      onAssistantText: (view, chunk) => {
+        if (!view) return;
+        view.text += chunk;
+        if (this.busyState) {
+          this.busyState.label = 'Streaming';
+          this.busyState.detail = '';
+        }
+        this.scheduleRender();
+      },
+      onAssistantDone: (view, usageLine) => {
+        if (view && usageLine) view.usageLine = usageLine;
+        this.scheduleRender();
+      },
+      onToolStart: (tc, summary) => {
+        const tv = {
+          type: 'tool',
+          id: tc.id,
+          name: tc.name,
+          summary,
+          status: 'running',
+          resultLine: '',
+          substeps: [],
+          startedAt: Date.now(),
+        };
+        activeToolView = tv;
+        this.transcript.push(tv);
+        this.scheduleRender();
+        return tv;
+      },
+      onSubagentStep: (role, toolName, summary) => {
+        if (activeToolView) {
+          activeToolView.substeps.push(`[${role}] ${toolName}(${summary})`);
+          this.scheduleRender();
+        }
+      },
+      onToolDone: (tv, res) => {
+        if (tv) {
+          tv.status = res.isError ? 'error' : 'ok';
+          tv.durationMs = Date.now() - (tv.startedAt || Date.now());
+          tv.resultLine = String(res.output || '').split('\n')[0];
+          if (res.diffLines) tv.diffLines = res.diffLines;
+        }
+        if (activeToolView === tv) activeToolView = null;
+        this.scheduleRender();
+      },
+      onNotice: (level, msg) => this.pushNotice(level, msg),
+      askPermission: (tc, summary) =>
+        new Promise((resolve) => {
+          this.pendingPermission = {
+            toolName: tc.name,
+            preview: summary,
+            resolve,
+          };
+          this.scheduleRender();
+        }),
+    });
+  }
+
+  async handleSlashCommand(line) {
+    const [rawCmd, ...rest] = line.split(/\s+/);
+    const cmd = rawCmd.toLowerCase();
+    const arg = rest.join(' ').trim();
+
+    switch (cmd) {
+      case '/exit':
+      case '/quit':
+        this.shutdown();
+        return;
+
+      case '/new':
+      case '/clear':
+        await this.startNewSession();
+        this.pushNotice('ok', 'Started a new session.');
+        return;
+
+      case '/mode': {
+        const target = arg.toLowerCase();
+        if (target === 'plan' || target === 'build') {
+          await this.setAgentMode(target);
+        } else {
+          await this.setAgentMode(this.state.agentMode === 'plan' ? 'build' : 'plan');
+        }
+        return;
+      }
+
+      case '/mcp':
+        this.activeModal = new McpModal(this);
+        return;
+
+      case '/connect':
+      case '/provider':
+        this.activeModal = new ConnectWizardModal(this);
+        return;
+
+      case '/model':
+      case '/models':
+        if (arg && !arg.includes('--refresh')) {
+          await this.applyProviderAndModel(this.state.provider.id, arg, null);
+        } else {
+          this.activeModal = new ModelsPickerModal(this);
+        }
+        return;
+
+      case '/sessions':
+      case '/resume':
+        this.activeModal = new SessionsModal(this);
+        return;
+
+      case '/save':
+        if (arg) this.state.session.title = arg;
+        await saveSession(this.state.session);
+        this.pushNotice('ok', `Saved session "${this.state.session.title}" (${this.state.session.id})`);
+        return;
+
+      case '/meta':
+        this.activeModal = buildMetaModal(this.state);
+        return;
+
+      case '/help':
+        this.activeModal = buildHelpModal();
+        return;
+
+      case '/thinking':
+        this.state.config.showThinking = !this.state.config.showThinking;
+        await saveConfig(this.state.config);
+        this.pushNotice('info', `Thinking display: ${this.state.config.showThinking ? 'expanded' : 'compact'}`);
+        return;
+
+      case '/permissions': {
+        const modes = ['strict', 'ask', 'auto-edit', 'yolo'];
+        if (modes.includes(arg)) {
+          this.state.config.permissionMode = arg;
+          await saveConfig(this.state.config);
+          this.pushNotice('ok', `Permission mode: ${arg}`);
+        } else {
+          this.pushNotice('info', `Current permission mode: ${this.state.config.permissionMode}. Usage: /permissions [strict | ask | auto-edit | yolo]`);
+        }
+        return;
+      }
+
+      case '/memory': {
+        const parts = [];
+        if (this.state.systemMd) parts.push(`SYSTEM.md (${this.state.systemMd.path})`);
+        for (const m of this.state.memoryFiles) parts.push(m.path);
+        if (!parts.length) {
+          this.pushNotice('info', 'No SYSTEM.md, AGENTS.md, or CLAUDE.md found. Run /init to generate AGENTS.md.');
+        } else {
+          this.pushNotice('ok', `Loaded instructions: ${parts.join(', ')}`);
+        }
+        return;
+      }
+
+      case '/compact':
+        this.activeModal = new CompactModal(this);
+        return;
+
+      case '/init':
+        await this.handleSubmittedInput(
+          'Explore this repository with ls/glob/read_file and create a concise, accurate AGENTS.md documenting stack, folder structure, build/test commands, and conventions.'
+        );
+        return;
+
+      default:
+        this.pushNotice('warn', `Unknown command "${cmd}". Type /help or / for commands.`);
+    }
+  }
+
+  render() {
+    if (!this.screen.active) return;
+    const W = this.screen.width;
+    const H = this.screen.height;
+
+    const mcpCount = this.state.mcpManager?.tools.length || 0;
+
+    const headerLines = renderHeaderBar({
+      width: W,
+      provider: this.state.provider,
+      model: this.state.model,
+      meta: this.state.meta,
+      cwd: this.state.cwd,
+      gitInfo: this.state.gitInfo,
+      session: this.state.session,
+      usage: this.state.usage,
+      permissionMode: this.state.config.permissionMode,
+      agentMode: this.state.agentMode,
+      memoryCount: this.state.memoryFiles.length,
+      hasSystemMd: Boolean(this.state.systemMd),
+      mcpCount,
+    });
+
+    const permissionLines = this.pendingPermission
+      ? renderPermissionBar({ pending: this.pendingPermission, width: W })
+      : [];
+
+    const slashPopup = !this.activeModal && !this.pendingPermission ? renderSlashPopup(this.composer, W) : [];
+
+    const { boxLines: composerLines, cursorRowOffset, cursorCol } = renderComposerBox({
+      composer: this.composer,
+      width: W,
+      busy: Boolean(this.busyState),
+      agentMode: this.state.agentMode,
+    });
+
+    const bottomDock = [...permissionLines, ...slashPopup, ...composerLines];
+    const bodyHeight = Math.max(4, H - headerLines.length - bottomDock.length);
+
+    const hasKey = !this.state.provider.requiresKey || Boolean(resolveApiKey(this.state.provider, this.state.config));
+    const allBodyLines =
+      this.transcript.length === 0 && !this.busyState
+        ? renderWelcomeLines({
+            width: W,
+            provider: this.state.provider,
+            model: this.state.model,
+            meta: this.state.meta,
+            hasKey,
+            startupMs: this.startupMs,
+            sessionCount: this.sessionCount,
+            agentMode: this.state.agentMode,
+            mcpCount,
+            usage: this.state.usage,
+          })
+        : renderTranscript({
+            items: this.transcript,
+            width: W,
+            showThinking: this.state.config.showThinking,
+            busyState: this.busyState,
+            tick: this.tick,
+          });
+
+    const maxScroll = Math.max(0, allBodyLines.length - bodyHeight);
+    this.lastMaxScroll = maxScroll;
+    this.scrollOffset = Math.min(this.scrollOffset, maxScroll);
+    const endIdx = allBodyLines.length - this.scrollOffset;
+    const startIdx = Math.max(0, endIdx - bodyHeight);
+    const visibleBody = allBodyLines.slice(startIdx, endIdx);
+
+    while (visibleBody.length < bodyHeight) {
+      visibleBody.push('');
+    }
+
+    let frame = [...headerLines, ...visibleBody, ...bottomDock];
+    let cursorPos = null;
+
+    if (this.activeModal) {
+      frame = this.activeModal.render(frame, W, H, this.tick);
+    } else if (!this.pendingPermission) {
+      const composerStartRow = headerLines.length + visibleBody.length + permissionLines.length + slashPopup.length;
+      cursorPos = {
+        row: composerStartRow + cursorRowOffset + 1,
+        col: Math.min(W - 2, cursorCol),
+      };
+    }
+
+    this.screen.flushFrame(frame, cursorPos);
+  }
+}
