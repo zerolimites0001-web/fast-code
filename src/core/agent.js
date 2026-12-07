@@ -360,6 +360,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
           toolName: tc.name,
           content: res.output,
           isError: res.isError,
+          ...(res.diffLines ? { diffLines: res.diffLines } : {}),
           ...(res.attachments ? { attachments: res.attachments } : {}),
         });
       }

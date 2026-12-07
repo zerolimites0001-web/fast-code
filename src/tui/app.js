@@ -43,6 +43,9 @@ export function buildTranscriptFromMessages(messages) {
           id: tc.id,
           name: tc.name,
           summary: summarizeToolArgs(tc.name, tc.args),
+          command: tc.name === 'bash' ? String(tc.args?.command ?? '') : '',
+          path: tc.args?.path || '',
+          expanded: false,
           status: 'ok',
           resultLine: 'completed',
         });
@@ -51,7 +54,9 @@ export function buildTranscriptFromMessages(messages) {
       const match = [...items].reverse().find((x) => x.type === 'tool' && x.id === m.toolCallId);
       if (match) {
         match.status = m.isError ? 'error' : 'ok';
-        match.resultLine = String(m.content || '').split('\n')[0];
+        match.detailText = String(m.content || '').slice(0, 8_000);
+        match.resultLine = match.detailText.split('\n')[0];
+        if (Array.isArray(m.diffLines)) match.diffLines = m.diffLines;
       }
     }
   }
@@ -69,6 +74,8 @@ export class TuiApp {
     this.composer = new ComposerState();
     this.loadedFrom = 0;
     this.lastMaxScroll = undefined;
+    this.toolClickRows = new Map();
+    this.transcriptViewport = null;
     this.refreshTranscriptFromMessages();
     this.activeModal = null;
     this.pendingPermission = null;
@@ -259,6 +266,21 @@ export class TuiApp {
       }
       const res = await this.activeModal.handleKey(ev);
       if (res === 'close') this.activeModal = null;
+      return;
+    }
+
+    // Click any row in a tool card to expand/collapse its command, output, or file diff.
+    if (ev.name === 'mouseclick') {
+      const viewport = this.transcriptViewport;
+      if (viewport) {
+        const lineIndex = viewport.startIdx + ev.row - viewport.headerLines - 1;
+        const tool = this.toolClickRows.get(lineIndex);
+        if (tool) {
+          tool.expanded = !tool.expanded;
+          this.scrollOffset = 0;
+          this.scheduleRender();
+        }
+      }
       return;
     }
 
@@ -503,8 +525,11 @@ export class TuiApp {
           name: tc.name,
           summary,
           command: tc.name === 'bash' ? String(tc.args?.command ?? '') : '',
+          path: tc.args?.path || '',
+          expanded: false,
           status: 'running',
           resultLine: '',
+          detailText: '',
           substeps: [],
           startedAt: Date.now(),
         };
@@ -523,7 +548,8 @@ export class TuiApp {
         if (tv) {
           tv.status = res.isError ? 'error' : 'ok';
           tv.durationMs = Date.now() - (tv.startedAt || Date.now());
-          tv.resultLine = String(res.output || '').split('\n')[0];
+          tv.detailText = String(res.output || '').slice(0, 8_000);
+          tv.resultLine = tv.detailText.split('\n')[0];
           if (res.diffLines) tv.diffLines = res.diffLines;
         }
         if (activeToolView === tv) activeToolView = null;
@@ -668,6 +694,7 @@ export class TuiApp {
     if (!this.screen.active) return;
     const W = this.screen.width;
     const H = this.screen.height;
+    this.toolClickRows = new Map();
 
     const mcpCount = this.state.mcpManager?.tools.length || 0;
 
@@ -724,6 +751,7 @@ export class TuiApp {
             showThinking: this.state.config.showThinking,
             busyState: this.busyState,
             tick: this.tick,
+            onToolRow: (lineIndex, item) => this.toolClickRows.set(lineIndex, item),
           });
 
     const maxScroll = Math.max(0, allBodyLines.length - bodyHeight);
@@ -731,6 +759,7 @@ export class TuiApp {
     this.scrollOffset = Math.min(this.scrollOffset, maxScroll);
     const endIdx = allBodyLines.length - this.scrollOffset;
     const startIdx = Math.max(0, endIdx - bodyHeight);
+    this.transcriptViewport = { headerLines: headerLines.length, startIdx };
     const visibleBody = allBodyLines.slice(startIdx, endIdx);
 
     while (visibleBody.length < bodyHeight) {
