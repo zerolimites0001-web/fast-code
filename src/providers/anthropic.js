@@ -1,4 +1,5 @@
 import { parseSSE } from './sse.js';
+import { inlineSchemaRefs } from './schema.js';
 
 // Native Anthropic Messages API streaming adapter (with thinking signature preservation).
 export async function streamAnthropic({
@@ -63,7 +64,7 @@ export async function streamAnthropic({
     ? tools.map((t) => ({
         name: t.name,
         description: t.description,
-        input_schema: t.parameters,
+        input_schema: inlineSchemaRefs(t.parameters),
       }))
     : undefined;
 

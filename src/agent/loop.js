@@ -1,7 +1,7 @@
 import { estimateCost } from '../config/metadata.js';
 import { resolveApiKey } from '../config/providers.js';
 import { streamChat } from '../providers/index.js';
-import { executeTool, needsPermission, TOOL_DEFINITIONS } from '../tools/index.js';
+import { authorizeTool, executeTool, TOOL_DEFINITIONS } from '../tools/index.js';
 import { c, formatTokens, paint, Spinner } from '../ui/ansi.js';
 import { StreamMarkdown } from '../ui/markdown.js';
 import { buildSystemPrompt } from './memory.js';
@@ -145,18 +145,12 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         const summary = summarizeToolArgs(tc.name, tc.args);
         console.log(`${paint(c.brightCyan, '  ▸')} ${paint(c.bold + c.cyan, tc.name)} ${paint(c.gray, summary)}`);
 
-        let allowed = true;
-        if (needsPermission(tc.name, state.config.permissionMode, state.sessionAllowed)) {
-          if (hooks.askPermission) {
-            const decision = await hooks.askPermission(tc);
-            if (decision === 'always') {
-              state.sessionAllowed.add(tc.name);
-              allowed = true;
-            } else {
-              allowed = decision === 'yes';
-            }
-          }
-        }
+        const allowed = await authorizeTool(
+          tc,
+          state.config.permissionMode,
+          state.sessionAllowed,
+          hooks.askPermission
+        );
 
         if (!allowed) {
           console.log(paint(c.yellow, `    ✕ denied by user`));
@@ -164,7 +158,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
             role: 'tool',
             toolCallId: tc.id,
             toolName: tc.name,
-            content: 'Tool execution denied by user.',
+            content: 'Tool execution denied: explicit approval was not granted.',
             isError: true,
           });
           continue;

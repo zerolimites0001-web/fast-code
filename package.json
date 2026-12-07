@@ -42,6 +42,6 @@
   "scripts": {
     "start": "node bin/fast-code.js",
     "check": "node scripts/check.mjs",
-    "test": "node scripts/check.mjs"
+    "test": "node --test && node scripts/check.mjs"
   }
 }

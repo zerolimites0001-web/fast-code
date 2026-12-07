@@ -1,4 +1,5 @@
 import { parseSSE } from './sse.js';
+import { inlineSchemaRefs } from './schema.js';
 
 // Parse tool arguments safely, even if a streaming provider emitted concatenated/duplicated JSON objects.
 function safeParseToolArgs(rawArgs) {
@@ -115,7 +116,7 @@ export async function streamOpenAI({
         function: {
           name: t.name,
           description: t.description,
-          parameters: t.parameters,
+          parameters: inlineSchemaRefs(t.parameters),
         },
       }))
     : undefined;

@@ -1,26 +1,8 @@
 import { parseSSE } from './sse.js';
+import { sanitizeSchemaForGemini } from './schema.js';
 
 // Native Google Gemini REST API streaming adapter.
 // Preserves `thoughtSignature` across turns (required by Gemini 2.5 / 3 / 4 thinking models for tool calls).
-
-function sanitizeSchemaForGemini(schema) {
-  if (!schema || typeof schema !== 'object') return schema;
-  const out = {};
-  for (const [k, v] of Object.entries(schema)) {
-    if (k === 'additionalProperties' || k === '$schema' || k === 'default') continue;
-    if (k === 'properties' && v && typeof v === 'object') {
-      out.properties = {};
-      for (const [pk, pv] of Object.entries(v)) {
-        out.properties[pk] = sanitizeSchemaForGemini(pv);
-      }
-    } else if (k === 'items' && v && typeof v === 'object') {
-      out.items = sanitizeSchemaForGemini(v);
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
-}
 
 export async function streamGoogle({
   provider,
