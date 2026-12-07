@@ -1,21 +1,34 @@
 import { parseSSE } from './sse.js';
 import { inlineSchemaRefs } from './schema.js';
+import {
+  extractProviderErrorText,
+  fetchWithRetry,
+  formatProviderHttpError,
+  getRetryDelayMs,
+  isRetryableProviderError,
+  sleepForRetry,
+} from './retry.js';
 
 // Native Anthropic Messages API streaming adapter (with thinking signature preservation).
-export async function streamAnthropic({
-  provider,
-  apiKey,
-  model,
-  systemPrompt,
-  messages,
-  tools,
-  temperature,
-  maxTokens,
-  thinkingConfig,
-  signal,
-  onText,
-  onThinking,
-}) {
+export async function streamAnthropic(opts) {
+  return streamAnthropicRequest(opts, 0);
+}
+
+async function streamAnthropicRequest(opts, retryAttempt) {
+  const {
+    provider,
+    apiKey,
+    model,
+    systemPrompt,
+    messages,
+    tools,
+    temperature,
+    maxTokens,
+    thinkingConfig,
+    signal,
+    onText,
+    onThinking,
+  } = opts;
   const apiMessages = [];
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
@@ -85,7 +98,7 @@ export async function streamAnthropic({
     ...(temperature != null && !thinkingEnabled ? { temperature } : {}),
   };
 
-  const res = await fetch(`${provider.baseUrl}/messages`, {
+  const res = await fetchWithRetry(`${provider.baseUrl}/messages`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -95,11 +108,11 @@ export async function streamAnthropic({
     },
     body: JSON.stringify(body),
     signal,
-  });
+  }, { label: provider.label || 'Anthropic' });
 
   if (!res.ok) {
     const errTxt = await res.text().catch(() => '');
-    throw new Error(`Anthropic HTTP ${res.status}: ${errTxt.slice(0, 400)}`);
+    throw new Error(formatProviderHttpError(provider.label || 'Anthropic', res.status, errTxt, 400));
   }
 
   let content = '';
@@ -117,7 +130,17 @@ export async function streamAnthropic({
     }
 
     if (parsed.type === 'error') {
-      throw new Error(parsed.error?.message || JSON.stringify(parsed.error));
+      if (
+        retryAttempt < 3 &&
+        !content &&
+        !thinking &&
+        blocks.size === 0 &&
+        isRetryableProviderError(null, parsed.error || parsed)
+      ) {
+        await sleepForRetry(getRetryDelayMs(retryAttempt + 1), signal);
+        return streamAnthropicRequest(opts, retryAttempt + 1);
+      }
+      throw new Error(extractProviderErrorText(parsed.error || parsed) || JSON.stringify(parsed.error || parsed));
     }
 
     if (parsed.type === 'message_start') {

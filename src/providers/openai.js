@@ -1,5 +1,13 @@
 import { parseSSE } from './sse.js';
 import { inlineSchemaRefs } from './schema.js';
+import {
+  extractProviderErrorText,
+  fetchWithRetry,
+  formatProviderHttpError,
+  getRetryDelayMs,
+  isRetryableProviderError,
+  sleepForRetry,
+} from './retry.js';
 
 // Parse tool arguments safely, even if a streaming provider emitted concatenated/duplicated JSON objects.
 function safeParseToolArgs(rawArgs) {
@@ -46,20 +54,25 @@ function safeParseToolArgs(rawArgs) {
   }
 }
 
-export async function streamOpenAI({
-  provider,
-  apiKey,
-  model,
-  systemPrompt,
-  messages,
-  tools,
-  temperature,
-  maxTokens,
-  thinkingConfig,
-  signal,
-  onText,
-  onThinking,
-}) {
+export async function streamOpenAI(opts) {
+  return streamOpenAIRequest(opts, 0);
+}
+
+async function streamOpenAIRequest(opts, retryAttempt) {
+  const {
+    provider,
+    apiKey,
+    model,
+    systemPrompt,
+    messages,
+    tools,
+    temperature,
+    maxTokens,
+    thinkingConfig,
+    signal,
+    onText,
+    onThinking,
+  } = opts;
   const apiMessages = [];
   if (systemPrompt) {
     apiMessages.push({ role: 'system', content: systemPrompt });
@@ -157,12 +170,12 @@ export async function streamOpenAI({
   };
 
   const url = `${provider.baseUrl}/chat/completions`;
-  let res = await fetch(url, {
+  let res = await fetchWithRetry(url, {
     method: 'POST',
     headers,
     body: JSON.stringify({ ...baseBody, stream_options: { include_usage: true } }),
     signal,
-  });
+  }, { label: provider.label });
 
   if (!res.ok && res.status === 400) {
     const errTxt = await res.text().catch(() => '');
@@ -174,20 +187,20 @@ export async function streamOpenAI({
         delete retryBody.reasoning;
         delete retryBody.chat_template_kwargs;
       }
-      res = await fetch(url, {
+      res = await fetchWithRetry(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(retryBody),
         signal,
-      });
+      }, { label: provider.label });
     } else {
-      throw new Error(`${provider.label} HTTP 400: ${errTxt.slice(0, 400)}`);
+      throw new Error(formatProviderHttpError(provider.label, 400, errTxt, 400));
     }
   }
 
   if (!res.ok) {
     const errTxt = await res.text().catch(() => '');
-    throw new Error(`${provider.label} HTTP ${res.status}: ${errTxt.slice(0, 400)}`);
+    throw new Error(formatProviderHttpError(provider.label, res.status, errTxt, 400));
   }
 
   let content = '';
@@ -206,7 +219,17 @@ export async function streamOpenAI({
     }
 
     if (parsed.error) {
-      throw new Error(parsed.error.message || JSON.stringify(parsed.error));
+      if (
+        retryAttempt < 3 &&
+        !content &&
+        !thinking &&
+        toolBuckets.length === 0 &&
+        isRetryableProviderError(null, parsed.error)
+      ) {
+        await sleepForRetry(getRetryDelayMs(retryAttempt + 1), signal);
+        return streamOpenAIRequest(opts, retryAttempt + 1);
+      }
+      throw new Error(extractProviderErrorText(parsed.error) || JSON.stringify(parsed.error));
     }
 
     if (parsed.usage) {
