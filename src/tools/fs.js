@@ -74,7 +74,8 @@ export async function toolWrite(args, cwd) {
   const lineCount = (args.content ?? '').split('\n').length;
   return {
     output: `${existed ? 'Updated' : 'Created'} ${filePath} (${lineCount} lines)`,
-    diffLines: existed ? buildDiffLines(before, args.content ?? '', 14) : null,
+    // New files also have a diff: every line is an addition, highlighted green in the TUI.
+    diffLines: buildDiffLines(existed ? before : '', args.content ?? '', 14),
   };
 }
 

@@ -29,6 +29,9 @@ export function parseKeySequence(buf) {
           i += 3 + m[0].length;
           if (btn === 64) events.push({ name: 'wheelup' });
           else if (btn === 65) events.push({ name: 'wheeldown' });
+          else if (btn === 0 && m[4] === 'M') {
+            events.push({ name: 'mouseclick', col: Number(m[2]), row: Number(m[3]) });
+          }
           // Swallow other mouse clicks/releases cleanly so raw CSI never enters input
           continue;
         }

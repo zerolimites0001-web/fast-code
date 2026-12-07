@@ -184,7 +184,70 @@ export function renderWelcomeLines({
   return ['', ...box.map((l) => leftPad + l), ''];
 }
 
-export function renderTranscript({ items, width, showThinking, busyState, tick }) {
+function toolActionLabel(item) {
+  if (item.name === 'bash') return 'COMMAND';
+  if (item.name === 'edit_file' || item.name === 'edit') return 'EDIT FILE';
+  if (item.name === 'write_file' || item.name === 'write') {
+    return /^Created\b/i.test(item.detailText || '') ? 'NEW FILE' : 'WRITE FILE';
+  }
+  return String(item.name || 'TOOL').replace(/_/g, ' ').toUpperCase();
+}
+
+function limitedLines(lines, limit) {
+  if (lines.length <= limit) return lines;
+  return [...lines.slice(0, limit), paint(c.muted, `  … ${lines.length - limit} more lines`)];
+}
+
+function renderToolCard(item, width, tick) {
+  const isRunning = item.status === 'running';
+  const isError = item.status === 'error';
+  const statusColor = isRunning ? c.accent : isError ? c.err : c.ok;
+  const statusIcon = isRunning
+    ? paint(SPINNER_COLORS[tick % SPINNER_COLORS.length], SPINNER_FRAMES[tick % SPINNER_FRAMES.length])
+    : paint(statusColor, isError ? '✕' : '✓');
+  const elapsed = item.durationMs != null ? ` · ${(item.durationMs / 1000).toFixed(1)}s` : '';
+  const title = `${statusIcon} ${paint(c.bold, toolActionLabel(item))}${paint(statusColor, isRunning ? ' · RUNNING' : isError ? ' · FAILED' : ` · DONE${elapsed}`)}`;
+  const rightTitle = item.expanded ? '▴ click to close' : '▾ click to expand';
+  const innerW = Math.max(18, width - 4);
+  const lines = [];
+
+  if (!item.expanded) {
+    const preview = item.summary || item.resultLine || '(no details)';
+    lines.push(paint(c.text, preview));
+  } else {
+    if (item.path) lines.push(`${paint(c.muted, 'FILE')}  ${paint(c.accent, item.path)}`);
+
+    if (item.command) {
+      lines.push(paint(c.violet + c.bold, 'COMMAND'));
+      const commandLines = item.command.replace(/\t/g, '  ').split('\n').flatMap((line) => wrapText(line, innerW - 3));
+      lines.push(...limitedLines(commandLines.map((line, index) => `${index === 0 ? paint(c.violet, '$ ') : '  '}${paint(c.text, line)}`), 10));
+      if (item.detailText) {
+        lines.push(paint(c.muted + c.bold, 'OUTPUT'));
+        const outputLines = item.detailText.split('\n').flatMap((line) => wrapText(line, innerW - 2));
+        lines.push(...limitedLines(outputLines.map((line) => `  ${paint(c.muted, line)}`), 12));
+      }
+    } else if (item.diffLines?.length) {
+      lines.push(paint(c.muted + c.bold, 'CHANGES'));
+      lines.push(...item.diffLines);
+    } else if (item.detailText) {
+      const detailLines = item.detailText.split('\n').flatMap((line) => wrapText(line, innerW - 2));
+      lines.push(...limitedLines(detailLines.map((line) => `  ${paint(c.text, line)}`), 12));
+    } else {
+      lines.push(paint(c.muted, item.resultLine || 'No details available.'));
+    }
+  }
+
+  return renderBox({
+    title,
+    rightTitle,
+    lines,
+    width,
+    borderColor: item.status === 'running' ? c.accent : item.status === 'error' ? c.err : c.borderActive,
+    titleColor: item.status === 'error' ? c.err : c.accent,
+  });
+}
+
+export function renderTranscript({ items, width, showThinking, busyState, tick, onToolRow }) {
   const out = [];
   const contentW = Math.max(24, width - 4);
 
@@ -220,45 +283,11 @@ export function renderTranscript({ items, width, showThinking, busyState, tick }
         out.push(`   ${paint(c.muted, item.usageLine)}`);
       }
     } else if (item.type === 'tool') {
-      const isRunning = item.status === 'running';
-      const icon = isRunning
-        ? paint(SPINNER_COLORS[tick % SPINNER_COLORS.length], SPINNER_FRAMES[tick % SPINNER_FRAMES.length])
-        : item.status === 'error'
-          ? paint(c.err, '✕')
-          : paint(c.ok, '●');
-      const label = isRunning ? 'executando' : item.status === 'error' ? 'erro' : 'sucesso';
-      const labelColor = isRunning ? c.muted : item.status === 'error' ? c.err : c.ok;
-      out.push(
-        ` ${icon} ${paint(c.accent + c.bold, item.name)} ${paint(labelColor, label)}`
-      );
-      if (item.command) {
-        const innerW = Math.max(20, contentW - 10);
-        const MAX_LINES = 4;
-        const srcLines = item.command.replace(/\t/g, '  ').split('\n').map((l) => l.replace(/\s+$/g, '')).filter((l, i, a) => l.length || (i > 0 && i < a.length - 1));
-        const wrapped = [];
-        for (const sl of srcLines) {
-          if (!sl.length) { wrapped.push(''); continue; }
-          let rest = sl;
-          const textW = innerW - 2; // room for the '$ ' / '  ' prefix
-          while (rest.length > textW) { wrapped.push(rest.slice(0, textW)); rest = rest.slice(textW); }
-          wrapped.push(rest);
-        }
-        const hidden = wrapped.length > MAX_LINES;
-        const shownLines = hidden ? wrapped.slice(0, MAX_LINES) : wrapped;
-        const boxW = innerW + 2;
-        out.push(` ${paint(c.border, '╭' + '─'.repeat(boxW) + '╮')}`);
-        shownLines.forEach((ln, idx) => {
-          const prefix = idx === 0 ? paint(c.violet, '$ ') : '  ';
-          const body = prefix + paint(c.text, ln);
-          const padLen = Math.max(0, innerW - (ln.length + 2));
-          out.push(` ${paint(c.border, '│')} ${body}${' '.repeat(padLen)} ${paint(c.border, '│')}`);
-        });
-        if (hidden) {
-          const note = `… +${wrapped.length - MAX_LINES} more lines`;
-          out.push(` ${paint(c.border, '│')} ${paint(c.muted, note)}${' '.repeat(Math.max(0, innerW - note.length))} ${paint(c.border, '│')}`);
-        }
-        out.push(` ${paint(c.border, '╰' + '─'.repeat(boxW) + '╯')}`);
-      }
+      out.push('');
+      const card = renderToolCard(item, contentW, tick);
+      const firstCardLine = out.length;
+      out.push(...card);
+      for (let i = 0; i < card.length; i++) onToolRow?.(firstCardLine + i, item);
     } else if (item.type === 'notice') {
       const col = item.level === 'error' ? c.err : item.level === 'warn' ? c.warn : item.level === 'ok' ? c.ok : c.accent;
       for (const ln of wrapText(item.text, contentW)) {

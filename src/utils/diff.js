@@ -1,8 +1,15 @@
 import { c, paint } from '../tui/theme.js';
 
 export function buildDiffLines(beforeText, afterText, maxLines = 18) {
-  const before = String(beforeText || '').split('\n');
-  const after = String(afterText || '').split('\n');
+  const splitLines = (text) => {
+    const value = String(text ?? '');
+    if (value === '') return [];
+    const lines = value.split('\n');
+    if (lines.at(-1) === '') lines.pop(); // trailing newline terminates the last line; it is not a blank line
+    return lines;
+  };
+  const before = splitLines(beforeText);
+  const after = splitLines(afterText);
   const out = [];
 
   let start = 0;
