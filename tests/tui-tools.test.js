@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { renderTranscript } from '../src/tui/components.js';
 import { parseKeySequence } from '../src/tui/keys.js';
 import { stripAnsi } from '../src/utils/format.js';
 import { buildDiffLines } from '../src/utils/diff.js';
+import { toolWrite } from '../src/tools/fs.js';
 
 const renderTool = (item) => renderTranscript({ items: [item], width: 92, showThinking: false, tick: 0 }).join('\n');
 
@@ -49,6 +53,20 @@ test('new-file diff contains only green additions', () => {
   assert.match(diff, /\+\s+1 │ first/);
   assert.match(diff, /\+\s+2 │ second/);
   assert.doesNotMatch(diff, /^- /m);
+});
+
+test('write_file shows only added lines even when it overwrites an existing file', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'fast-code-write-test-'));
+  try {
+    await fs.writeFile(path.join(directory, 'existing.txt'), 'old content\nthat is replaced', 'utf8');
+    const result = await toolWrite({ path: 'existing.txt', content: 'new content\nwritten here' }, directory);
+    const diff = stripAnsi(result.diffLines.join('\n'));
+    assert.match(diff, /\+\s+1 │ new content/);
+    assert.match(diff, /\+\s+2 │ written here/);
+    assert.doesNotMatch(diff, /^- /m);
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('file diffs do not render a phantom added line for a trailing newline', () => {

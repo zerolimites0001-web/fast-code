@@ -60,10 +60,9 @@ export async function toolRead(args, cwd) {
 
 export async function toolWrite(args, cwd) {
   const filePath = resolveSafePath(cwd, args.path);
-  let before = '';
   let existed = false;
   try {
-    before = await fs.readFile(filePath, 'utf8');
+    await fs.access(filePath);
     existed = true;
   } catch {
     existed = false;
@@ -74,8 +73,8 @@ export async function toolWrite(args, cwd) {
   const lineCount = (args.content ?? '').split('\n').length;
   return {
     output: `${existed ? 'Updated' : 'Created'} ${filePath} (${lineCount} lines)`,
-    // New files also have a diff: every line is an addition, highlighted green in the TUI.
-    diffLines: buildDiffLines(existed ? before : '', args.content ?? '', 14),
+    // write_file is shown as authored content only; removals belong to edit_file diffs.
+    diffLines: buildDiffLines('', args.content ?? '', 14),
   };
 }
 
