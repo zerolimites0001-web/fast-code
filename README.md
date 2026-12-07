@@ -99,6 +99,9 @@ cat src/core/agent.js | fc -p "review this file"
 # Pick provider/model on the fly
 fc --provider nvidia --model deepseek-ai/deepseek-v3.2 -p "refactor tools/fs.js"
 
+# Kilo AI Gateway (API key optional for free models)
+fc --provider kilo --model kilo-auto/free -p "explain this project"
+
 # Custom or self-hosted endpoint
 fc --base-url http://localhost:11434/v1 --model qwen2.5-coder:14b
 ```
@@ -146,6 +149,7 @@ fc --base-url http://localhost:11434/v1 --model qwen2.5-coder:14b
 | Anthropic | Messages API | `claude-sonnet-4-20250514` | `ANTHROPIC_API_KEY` |
 | OpenAI | Chat Completions | `gpt-4.1` | `OPENAI_API_KEY` |
 | Google Gemini | Native REST | `gemini-2.5-flash` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
+| Kilo AI Gateway | Chat Completions | `kilo-auto/free` | `KILO_API_KEY` (optional for free models) |
 | NVIDIA NIM | Chat Completions | `deepseek-ai/deepseek-v3.2` | `NVIDIA_API_KEY` / `NVAPI_KEY` |
 | DeepSeek | Chat Completions | `deepseek-chat` | `DEEPSEEK_API_KEY` |
 | OpenRouter | Chat Completions | `anthropic/claude-sonnet-4` | `OPENROUTER_API_KEY` |

@@ -192,7 +192,7 @@ export async function getModelMetadata(provider, modelId, apiKey) {
   const key = `${provider.id}:${provider.baseUrl}`;
   const cachedList = cache.providers?.[key] || [];
   let found = cachedList.find((m) => m.id === modelId);
-  if (!found && apiKey) {
+  if (!found && (apiKey || provider.id === 'kilo')) {
     // Try quick cached OpenRouter enrichment without waiting on network if cold
     const cat = cache.openrouterCatalog?.bySlug || {};
     found = enrichWithCatalog({ id: modelId }, cat);

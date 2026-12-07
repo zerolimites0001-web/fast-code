@@ -30,7 +30,7 @@ Options:
   -c, --continue, --resume  Resume most recent saved session
   --session <id>            Resume specific saved session by ID
   --mode <plan|build>       Start in Plan or Build mode
-  --provider <id>           Provider (anthropic, openai, google, nvidia, deepseek, openrouter, groq, xai, mistral, ollama, custom)
+  --provider <id>           Provider (anthropic, openai, google, kilo, nvidia, deepseek, openrouter, groq, xai, mistral, ollama, custom)
   --model <id>              Override model ID
   --base-url <url>          Override base URL for active provider
   --strict                  Ask permission even for read-only tools
