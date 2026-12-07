@@ -403,7 +403,7 @@ async function showModelMeta(state) {
 function printHelp() {
   console.log(paint(c.bold + c.cyan, '\nSlash Commands:'));
   const rows = [
-    ['/provider [id]', 'Switch provider (anthropic, openai, google, nvidia, deepseek, openrouter, groq, xai, mistral, ollama)'],
+    ['/provider [id]', 'Switch provider (anthropic, openai, google, kilo, nvidia, deepseek, openrouter, groq, xai, mistral, ollama)'],
     ['/custom', 'Add & activate a custom OpenAI/Anthropic/Google-compatible provider'],
     ['/model [id]', 'Pick or switch model (pulls live /models + metadata; pass --refresh to bust cache)'],
     ['/models [query]', 'List & search live provider models with context/pricing metadata'],

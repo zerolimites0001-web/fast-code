@@ -147,6 +147,37 @@ export async function ensureOpenRouterCatalog(force = false) {
   }
 }
 
+export function parseOpenAICompatibleModels(provider, json) {
+  const rawList = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : [];
+  return rawList.map((m) => {
+    const promptPerTok = Number(m.pricing?.prompt);
+    const compPerTok = Number(m.pricing?.completion);
+    const hasPricing =
+      m.pricing?.prompt != null &&
+      m.pricing?.completion != null &&
+      Number.isFinite(promptPerTok) &&
+      Number.isFinite(compPerTok);
+    return {
+      id: m.id || m.name,
+      name: m.name || m.id,
+      ownedBy: m.owned_by || null,
+      contextLength: Number(m.context_length || m.top_provider?.context_length) || null,
+      maxOutputTokens: Number(m.top_provider?.max_completion_tokens || m.max_output_tokens) || null,
+      pricing: hasPricing
+        ? { inputPer1M: promptPerTok * 1_000_000, outputPer1M: compPerTok * 1_000_000 }
+        : null,
+      vision:
+        Boolean(m.architecture?.input_modalities?.includes('image')) ||
+        /vision|vl|4o|4\.1|gemini|claude-3|claude-4|sonnet|opus/i.test(m.id || ''),
+      reasoning:
+        (Array.isArray(m.supported_parameters) && m.supported_parameters.includes('reasoning')) ||
+        /r1|reasoner|thinking|o1|o3|o4|qwq/i.test(m.id || ''),
+      description: m.description ? m.description.slice(0, 160) : '',
+      source: provider.id,
+    };
+  });
+}
+
 export async function fetchProviderModels(provider, apiKey, { force = false } = {}) {
   const cache = await getCache();
   const key = `${provider.id}:${provider.baseUrl}`;
@@ -193,30 +224,7 @@ export async function fetchProviderModels(provider, apiKey, { force = false } = 
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     const endpoint = provider.modelsEndpoint || '/models';
     const json = await fetchJson(`${provider.baseUrl}${endpoint}`, headers);
-    const rawList = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : [];
-    models = rawList.map((m) => {
-      const promptPerTok = Number(m.pricing?.prompt);
-      const compPerTok = Number(m.pricing?.completion);
-      const hasPricing = Number.isFinite(promptPerTok) && Number.isFinite(compPerTok) && (promptPerTok > 0 || compPerTok > 0);
-      return {
-        id: m.id || m.name,
-        name: m.name || m.id,
-        ownedBy: m.owned_by || null,
-        contextLength: Number(m.context_length || m.top_provider?.context_length) || null,
-        maxOutputTokens: Number(m.top_provider?.max_completion_tokens || m.max_output_tokens) || null,
-        pricing: hasPricing
-          ? { inputPer1M: promptPerTok * 1_000_000, outputPer1M: compPerTok * 1_000_000 }
-          : null,
-        vision:
-          Boolean(m.architecture?.input_modalities?.includes('image')) ||
-          /vision|vl|4o|4\.1|gemini|claude-3|claude-4|sonnet|opus/i.test(m.id || ''),
-        reasoning:
-          (Array.isArray(m.supported_parameters) && m.supported_parameters.includes('reasoning')) ||
-          /r1|reasoner|thinking|o1|o3|o4|qwq/i.test(m.id || ''),
-        description: m.description ? m.description.slice(0, 160) : '',
-        source: provider.id,
-      };
-    });
+    models = parseOpenAICompatibleModels(provider, json);
   }
 
   const [modelsDev, openRouter] = await Promise.all([
@@ -295,7 +303,8 @@ export async function getModelMetadata(provider, modelId, apiKey, config = null)
   if (!cache.modelsDev?.fetchedAt) {
     ensureModelsDevCatalog(false).catch(() => {});
   }
-  if (!found && apiKey) {
+  // Kilo's public model catalog works without a key, including for anonymous free models.
+  if (!found && (apiKey || provider.id === 'kilo')) {
     fetchProviderModels(provider, apiKey).catch(() => {});
   }
 

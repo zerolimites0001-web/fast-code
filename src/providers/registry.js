@@ -61,6 +61,18 @@ export const BUILTIN_PROVIDERS = {
     requiresKey: true,
     notes: 'DeepSeek API with reasoning_content support',
   },
+  kilo: {
+    id: 'kilo',
+    label: 'Kilo AI Gateway',
+    badge: 'Kilo · multi-model',
+    protocol: 'openai',
+    baseUrl: 'https://ai-gateway.kilo.ai/api/v1',
+    envKeys: ['KILO_API_KEY'],
+    defaultModel: 'kilo-auto/free',
+    modelsEndpoint: '/models',
+    requiresKey: false,
+    notes: 'OpenAI-compatible Kilo Gateway with a public model catalog and anonymous free-model access',
+  },
   openrouter: {
     id: 'openrouter',
     label: 'OpenRouter',
@@ -188,7 +200,7 @@ export function detectInitialProvider(config) {
   if (config?.activeProvider && resolveProvider(config.activeProvider, config)) {
     return config.activeProvider;
   }
-  for (const id of ['anthropic', 'google', 'openai', 'nvidia', 'deepseek', 'openrouter', 'groq', 'xai', 'mistral']) {
+  for (const id of ['anthropic', 'google', 'openai', 'kilo', 'nvidia', 'deepseek', 'openrouter', 'groq', 'xai', 'mistral']) {
     const p = resolveProvider(id, config);
     if (resolveApiKey(p, config)) return id;
   }

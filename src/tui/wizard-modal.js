@@ -247,7 +247,10 @@ export class ConnectWizardModal {
       if (existing) {
         lines.push(paint(c.ok, `● Existing key detected (${existing.slice(0, 6)}...${existing.slice(-4)}). Press Enter to test & keep, or paste new key:`));
       } else if (!p.requiresKey) {
-        lines.push(paint(c.ok, '● Local server — API key optional. Press Enter to connect & load models.'));
+        const hint = p.id === 'ollama'
+          ? 'Local server — API key optional.'
+          : 'API key optional — public/free models may be available.';
+        lines.push(paint(c.ok, `● ${hint} Press Enter to connect & load models.`));
       } else {
         lines.push(paint(c.text, `Paste API key (${p.envKeys?.join(' or ') || 'Bearer token'}):`));
       }
