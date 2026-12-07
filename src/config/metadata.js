@@ -1,4 +1,5 @@
 import { loadCache, saveCache } from './store.js';
+import { fetchWithRetry } from '../providers/retry.js';
 
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12h
 const FETCH_TIMEOUT_MS = 8000;
@@ -35,7 +36,7 @@ async function fetchJson(url, headers = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { headers, signal: ctrl.signal });
+    const res = await fetchWithRetry(url, { headers, signal: ctrl.signal }, { label: 'Model metadata' });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`HTTP ${res.status}: ${txt.slice(0, 180)}`);

@@ -1,5 +1,6 @@
 import { loadCache, saveCache } from '../storage/cache.js';
 import { isReasoningModelId } from './thinking.js';
+import { fetchWithRetry } from './retry.js';
 
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 9000;
@@ -44,7 +45,7 @@ async function fetchJson(url, headers = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
   try {
-    const res = await fetch(url, { headers, signal: ctrl.signal });
+    const res = await fetchWithRetry(url, { headers, signal: ctrl.signal }, { label: 'Model metadata' });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`HTTP ${res.status}: ${txt.slice(0, 180)}`);

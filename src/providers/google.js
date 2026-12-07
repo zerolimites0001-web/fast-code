@@ -1,23 +1,36 @@
 import { parseSSE } from './sse.js';
 import { sanitizeSchemaForGemini } from './schema.js';
+import {
+  extractProviderErrorText,
+  fetchWithRetry,
+  formatProviderHttpError,
+  getRetryDelayMs,
+  isRetryableProviderError,
+  sleepForRetry,
+} from './retry.js';
 
 // Native Google Gemini REST API streaming adapter.
 // Preserves `thoughtSignature` across turns (required by Gemini 2.5 / 3 / 4 thinking models for tool calls).
 
-export async function streamGoogle({
-  provider,
-  apiKey,
-  model,
-  systemPrompt,
-  messages,
-  tools,
-  temperature,
-  maxTokens,
-  thinkingConfig,
-  signal,
-  onText,
-  onThinking,
-}) {
+export async function streamGoogle(opts) {
+  return streamGoogleRequest(opts, 0);
+}
+
+async function streamGoogleRequest(opts, retryAttempt) {
+  const {
+    provider,
+    apiKey,
+    model,
+    systemPrompt,
+    messages,
+    tools,
+    temperature,
+    maxTokens,
+    thinkingConfig,
+    signal,
+    onText,
+    onThinking,
+  } = opts;
   const contents = [];
 
   for (let i = 0; i < messages.length; i++) {
@@ -110,7 +123,7 @@ export async function streamGoogle({
   const modelPath = model.startsWith('models/') ? model : `models/${model}`;
   const url = `${provider.baseUrl}/${modelPath}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
 
-  const res = await fetch(url, {
+  const res = await fetchWithRetry(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -118,11 +131,11 @@ export async function streamGoogle({
     },
     body: JSON.stringify(body),
     signal,
-  });
+  }, { label: provider.label || 'Google Gemini' });
 
   if (!res.ok) {
     const errTxt = await res.text().catch(() => '');
-    throw new Error(`Google Gemini HTTP ${res.status}: ${errTxt.slice(0, 500)}`);
+    throw new Error(formatProviderHttpError(provider.label || 'Google Gemini', res.status, errTxt, 500));
   }
 
   let content = '';
@@ -141,7 +154,18 @@ export async function streamGoogle({
     }
 
     if (parsed.error) {
-      throw new Error(parsed.error.message || JSON.stringify(parsed.error));
+      if (
+        retryAttempt < 3 &&
+        !content &&
+        !thinking &&
+        rawParts.length === 0 &&
+        toolCalls.length === 0 &&
+        isRetryableProviderError(null, parsed.error)
+      ) {
+        await sleepForRetry(getRetryDelayMs(retryAttempt + 1), signal);
+        return streamGoogleRequest(opts, retryAttempt + 1);
+      }
+      throw new Error(extractProviderErrorText(parsed.error) || JSON.stringify(parsed.error));
     }
 
     if (parsed.usageMetadata) {
