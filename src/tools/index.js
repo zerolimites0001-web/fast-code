@@ -93,7 +93,7 @@ export const BUILTIN_TOOLS = [
       type: 'object',
       properties: {
         command: { type: 'string', description: 'Shell command to execute' },
-        cwd: { type: 'string', description: 'Optional working directory' },
+        cwd: { type: 'string', description: 'Optional working directory, relative paths resolve from the project; defaults to the user home directory' },
         timeout_ms: { type: 'integer', description: 'Timeout in ms (default 60000)' },
       },
       required: ['command'],
@@ -188,6 +188,22 @@ export function needsPermission(toolName, permissionMode, sessionAllowed) {
     return false;
   }
   return true;
+}
+
+/**
+ * Grant a protected tool only after explicit approval. In non-interactive modes
+ * there may be no approval UI; fail closed instead of silently treating that as consent.
+ */
+export async function authorizeTool(tc, permissionMode, sessionAllowed, askPermission, summary) {
+  if (!needsPermission(tc.name, permissionMode, sessionAllowed)) return true;
+  if (typeof askPermission !== 'function') return false;
+
+  const decision = await askPermission(tc, summary);
+  if (decision === 'always') {
+    sessionAllowed.add(tc.name);
+    return true;
+  }
+  return decision === 'yes';
 }
 
 export async function executeTool(name, args, ctx) {

@@ -2,7 +2,7 @@ import { estimateCost } from '../providers/metadata.js';
 import { streamChat } from '../providers/index.js';
 import { resolveApiKey } from '../providers/registry.js';
 import { createSessionRecord, saveSession } from '../storage/sessions.js';
-import { executeTool, getActiveToolDefinitions, isToolAllowedInMode, needsPermission } from '../tools/index.js';
+import { authorizeTool, executeTool, getActiveToolDefinitions, isToolAllowedInMode } from '../tools/index.js';
 import { formatTokens } from '../utils/format.js';
 import { buildSystemPrompt, refreshProjectContext } from './memory.js';
 import { getActiveThinking } from '../providers/thinking.js';
@@ -293,7 +293,6 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         const summary = summarizeToolArgs(tc.name, tc.args);
         const toolView = hooks.onToolStart?.(tc, summary) || null;
 
-        let allowed = true;
         if (!isToolAllowedInMode(tc.name, state.agentMode)) {
           hooks.onToolDone?.(toolView, { output: 'Blocked: PLAN mode is read-only.', isError: true });
           state.messages.push({
@@ -305,20 +304,16 @@ export async function runAgentTurn(state, userText, hooks = {}) {
           });
           continue;
         }
-        if (needsPermission(tc.name, state.config.permissionMode, state.sessionAllowed)) {
-          if (hooks.askPermission) {
-            const decision = await hooks.askPermission(tc, summary);
-            if (decision === 'always') {
-              state.sessionAllowed.add(tc.name);
-              allowed = true;
-            } else {
-              allowed = decision === 'yes';
-            }
-          }
-        }
+        const allowed = await authorizeTool(
+          tc,
+          state.config.permissionMode,
+          state.sessionAllowed,
+          hooks.askPermission,
+          summary
+        );
 
         if (!allowed) {
-          hooks.onToolDone?.(toolView, { output: 'Denied by user', isError: true });
+          hooks.onToolDone?.(toolView, { output: 'Denied: explicit approval was not granted.', isError: true });
           state.messages.push({
             role: 'tool',
             toolCallId: tc.id,
