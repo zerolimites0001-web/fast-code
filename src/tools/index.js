@@ -1,6 +1,7 @@
 import { toolBash } from './bash.js';
-import { toolEdit, toolGlob, toolGrep, toolLs, toolRead, toolWrite } from './fs.js';
+import { toolEdit, toolGlob, toolGrep, toolLs, toolRead, toolWrite, resolveSafePath } from './fs.js';
 import { toolReadGif, toolReadImage } from './media.js';
+import os from 'node:os';
 
 export const BUILTIN_TOOLS = [
   {
@@ -95,8 +96,82 @@ export const BUILTIN_TOOLS = [
         command: { type: 'string', description: 'Shell command to execute' },
         cwd: { type: 'string', description: 'Optional working directory, relative paths resolve from the project; defaults to the user home directory' },
         timeout_ms: { type: 'integer', description: 'Timeout in ms (default 60000)' },
+        background: { type: 'boolean', description: 'Start this command in the background and return a job ID immediately' },
       },
       required: ['command'],
+    },
+  },
+  {
+    name: 'wait_command',
+    description: 'Wait for a background shell command to finish and return its output; can wait for a limited duration and resume later.',
+    readOnly: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        job_id: { type: 'string', description: 'Background command job ID returned by bash' },
+        timeout_ms: { type: 'integer', description: 'How long to wait (default 30000, max 300000)' },
+      },
+      required: ['job_id'],
+    },
+  },
+  {
+    name: 'command_status',
+    description: 'Inspect one background command or list all background commands in this session.',
+    readOnly: true,
+    parameters: {
+      type: 'object',
+      properties: { job_id: { type: 'string', description: 'Optional command job ID' } },
+    },
+  },
+  {
+    name: 'stop_command',
+    description: 'Stop a running background shell command by job ID.',
+    readOnly: false,
+    parameters: {
+      type: 'object',
+      properties: { job_id: { type: 'string', description: 'Background command job ID' } },
+      required: ['job_id'],
+    },
+  },
+  {
+    name: 'configure_subagents',
+    description: 'Choose which provider/model subagents use by default for this session, set a one-batch temporary profile, or clear it. Task-specific provider_id/model on spawn_agents override these profiles.',
+    readOnly: true,
+    noSubagent: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        provider_id: { type: 'string', description: 'Provider ID from the configured provider list' },
+        model: { type: 'string', description: 'Model ID available on that provider' },
+        scope: { type: 'string', enum: ['session', 'next_batch', 'clear'], description: 'Persistent session default, one spawn batch only, or clear the profile' },
+      },
+    },
+  },
+  {
+    name: 'wait_agents',
+    description: 'Wait for running subagents, optionally only selected IDs; a subagent notification can wake the wait early.',
+    readOnly: true,
+    noSubagent: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Optional subagent IDs; defaults to all active agents' },
+        timeout_ms: { type: 'integer', description: 'Wait duration (default 30000, max 300000)' },
+      },
+    },
+  },
+  {
+    name: 'notify_parent',
+    description: 'Send an important update or request to the main agent immediately. Use urgent=true to interrupt its current model response and wake it to handle the message.',
+    readOnly: true,
+    subagentOnly: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        message: { type: 'string', description: 'Concise message to the main agent' },
+        urgent: { type: 'boolean', description: 'Interrupt the main agent response to wake it immediately' },
+      },
+      required: ['message'],
     },
   },
   {
@@ -125,7 +200,7 @@ export const BUILTIN_TOOLS = [
   },
   {
     name: 'spawn_agents',
-    description: 'Spawn one or more specialized subagents in parallel to investigate, analyze, or execute independent subtasks.',
+    description: 'Spawn one or more isolated-context subagents concurrently. By default return immediately so the main agent can continue; use wait_agents to pause for results. Choose provider/model per task or configure a session default first.',
     readOnly: true,
     noSubagent: true,
     parameters: {
@@ -133,17 +208,20 @@ export const BUILTIN_TOOLS = [
       properties: {
         tasks: {
           type: 'array',
-          description: 'List of subagent tasks (1 to 4)',
+          description: 'List of subagent tasks (1 to 4); all tasks are started concurrently',
           items: {
             type: 'object',
             properties: {
               role: { type: 'string', description: 'Short role title (e.g. "API Researcher", "Test Verifier")' },
               prompt: { type: 'string', description: 'Clear task prompt and expected output' },
               allow_writes: { type: 'boolean', description: 'Allow write/edit/bash tools in Build mode (default false)' },
+              provider_id: { type: 'string', description: 'Optional temporary provider override for this subagent task' },
+              model: { type: 'string', description: 'Optional temporary model override for this subagent task' },
             },
             required: ['role', 'prompt'],
           },
         },
+        background: { type: 'boolean', description: 'Return immediately with subagent IDs so the main agent can work; use wait_agents later. Defaults to true.' },
       },
       required: ['tasks'],
     },
@@ -160,6 +238,7 @@ export function isToolAllowedInMode(name, agentMode = 'build') {
 export function getActiveToolDefinitions({ agentMode = 'build', mcpTools = [], isSubagent = false, allowSubagentWrites = false } = {}) {
   const base = BUILTIN_TOOLS.filter((t) => {
     if (isSubagent && t.noSubagent) return false;
+    if (!isSubagent && t.subagentOnly) return false;
     if (agentMode === 'plan') {
       return t.readOnly === true;
     }
@@ -207,7 +286,7 @@ export async function authorizeTool(tc, permissionMode, sessionAllowed, askPermi
 }
 
 export async function executeTool(name, args, ctx) {
-  const { cwd, signal, state, mcpManager, runSubagents } = ctx;
+  const { cwd, signal, state, mcpManager, runSubagents, waitSubagents, configureSubagents, notifyParent, backgroundJobs, owner = 'main' } = ctx;
   try {
     switch (name) {
       case 'read_file':
@@ -230,7 +309,28 @@ export async function executeTool(name, args, ctx) {
       case 'grep':
         return { output: await toolGrep(args, cwd), isError: false };
       case 'bash':
+        if (args.background) {
+          if (!backgroundJobs) return { output: 'Background command manager is unavailable.', isError: true };
+          const execCwd = args.cwd ? resolveSafePath(cwd, args.cwd) : os.homedir();
+          return backgroundJobs.start({ command: args.command, cwd: execCwd, timeoutMs: args.timeout_ms, owner });
+        }
         return await toolBash(args, cwd, { signal });
+      case 'wait_command':
+        return backgroundJobs ? backgroundJobs.wait(args.job_id, args.timeout_ms, owner) : { output: 'Background command manager is unavailable.', isError: true };
+      case 'command_status': {
+        if (!backgroundJobs) return { output: 'Background command manager is unavailable.', isError: true };
+        const status = backgroundJobs.status(args.job_id, owner);
+        if (args.job_id && !status) return { output: `Unknown command job: ${args.job_id}`, isError: true };
+        return { output: JSON.stringify(status, null, 2), isError: false };
+      }
+      case 'stop_command':
+        return backgroundJobs ? backgroundJobs.stop(args.job_id, owner) : { output: 'Background command manager is unavailable.', isError: true };
+      case 'configure_subagents':
+        return configureSubagents ? await configureSubagents(args) : { output: 'Subagent profile management is unavailable.', isError: true };
+      case 'wait_agents':
+        return waitSubagents ? await waitSubagents(args) : { output: 'Subagent waiting is unavailable.', isError: true };
+      case 'notify_parent':
+        return notifyParent ? await notifyParent(args) : { output: 'Parent notifications are only available inside a subagent.', isError: true };
       case 'read_image':
         return { ...(await toolReadImage(args, cwd)), isError: false };
       case 'read_gif':
@@ -239,7 +339,7 @@ export async function executeTool(name, args, ctx) {
         if (!runSubagents) {
           return { output: 'Subagents are not available in this context.', isError: true };
         }
-        return await runSubagents(args.tasks || []);
+        return await runSubagents(args.tasks || [], args);
       default:
         if (mcpManager?.isMcpTool(name)) {
           return await mcpManager.executeMcpTool(name, args);
