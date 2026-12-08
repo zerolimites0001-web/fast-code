@@ -53,7 +53,9 @@ export function buildMetaModal(state) {
 
 export function buildHelpModal() {
   const rows = [
-    ['Esc / Ctrl+C', 'Interrupt running AI / tool execution immediately'],
+    ['Esc / Ctrl+C', 'Interrupt the current AI turn and stop its active shell command'],
+    ['Enter (busy)', 'Queue another message; it runs after the current turn'],
+    ['/agents', 'Inspect live subagent sessions; x interrupts the selected agent'],
     ['Tab', 'Toggle Plan Mode (architect) ↔ Build Mode (implement)'],
     ['Ctrl+K', 'Open Connect Provider Wizard (built-in + custom)'],
     ['Ctrl+P', 'Open Model Picker with live models.dev/OpenRouter metadata'],

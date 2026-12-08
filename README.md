@@ -48,7 +48,8 @@ Most agent CLIs drag in hundreds of megabytes of dependencies and take a second 
 | 🛠️ | **Real tools** | `read_file`, `write_file`, `edit_file`, `ls`, `glob`, `grep`, `bash`, `read_image`, `read_gif`, `spawn_agents`. |
 | 🖥️ | **Bash command preview** | Every `bash` call shows the full command in a bordered box (up to 4 lines, with a `+N more lines` note). |
 | 📦 | **Huge command output** | Up to 50,000 chars are returned; anything larger is written in full to a temp file and the path is shown. |
-| 🔌 | **MCP client** | Stdio and HTTP MCP servers, discovered automatically and exposed as tools. |
+| 🔌 | **MCP client** | Stdio and HTTP MCP servers, discovered automatically and exposed as tools; HTTP servers support OAuth 2.1 + PKCE login, and MCP image/screenshot results are forwarded to vision models. |
+| 🧭 | **models.dev providers** | The Connect wizard discovers supported provider endpoints and model defaults from the live models.dev catalog, with a manual refresh and search. |
 | 💾 | **Persistent sessions** | Auto-save, list, resume, and delete conversations per working directory. |
 | 🎯 | **Modes & permissions** | Plan/Build agent modes; `ask`, `auto-edit`, and `yolo` permission levels. |
 | 📝 | **Project memory** | `SYSTEM.md` becomes the operator system prompt; `AGENTS.md` / `CLAUDE.md` are layered as project memory. Everything is unlimited and reloaded on every turn. |
@@ -131,6 +132,9 @@ fc --base-url http://localhost:11434/v1 --model qwen2.5-coder:14b
 | `Ctrl+K` | Connect Provider Wizard (built-in, custom, connection test) |
 | `Ctrl+P` | Model picker (live `/models`, context + pricing, `Ctrl+R` to refresh) |
 | `Ctrl+R` | Saved sessions (Enter resume, `n` new, `d` delete) |
+| `Enter` while busy | Queue another message to send after the active turn |
+| `/agents` | Inspect live subagent sessions; press `x` to interrupt the selected subagent |
+| `Esc` while busy | Interrupt the active model response and stop its current shell process |
 | `Ctrl+T` | Toggle thinking/reasoning blocks |
 | `PgUp` / `PgDn` | Scroll the transcript |
 | `/` | Floating slash command menu |
@@ -138,7 +142,7 @@ fc --base-url http://localhost:11434/v1 --model qwen2.5-coder:14b
 
 ### Slash commands
 
-`/connect` · `/provider` · `/model` · `/models` · `/mode` · `/permissions` · `/thinking` · `/save` · `/resume` · `/sessions` · `/new` · `/compact` · `/clear` · `/memory` · `/mcp` · `/meta` · `/init` · `/help` · `/exit`
+`/connect` · `/provider` · `/model` · `/models` · `/mode` · `/permissions` · `/thinking` · `/save` · `/resume` · `/sessions` · `/agents` · `/new` · `/compact` · `/clear` · `/memory` · `/mcp` · `/meta` · `/init` · `/help` · `/exit`
 
 ---
 

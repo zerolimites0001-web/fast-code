@@ -17,8 +17,11 @@ export class McpModal {
       type: 'http', // 'http' | 'stdio'
       target: '', // URL for http OR command+args for stdio
       token: '', // optional Bearer token (blank for login-free)
+      oauthClientId: '', // optional OAuth client id when dynamic registration is unavailable
     };
     this.statusMsg = '';
+    this.oauthUrl = '';
+    this.oauthController = null;
   }
 
   getServerList() {
@@ -30,9 +33,17 @@ export class McpModal {
       if (ev.name === 'escape') this.step = 'list';
       return;
     }
+    if (this.step === 'oauth') {
+      if (ev.name === 'escape') {
+        this.oauthController?.abort(new Error('OAuth login cancelled by user.'));
+        this.statusMsg = 'Cancelling OAuth login…';
+        this.app.render();
+      }
+      return;
+    }
 
     if (this.step === 'form') {
-      const fields = ['id', 'name', 'type', 'target', 'token'];
+      const fields = ['id', 'name', 'type', 'target', 'token', 'oauthClientId'];
       const key = fields[this.formField];
 
       if (ev.name === 'escape') {
@@ -90,8 +101,14 @@ export class McpModal {
                 type: 'http',
                 url: target,
                 token: this.draft.token.trim(),
+                ...(this.draft.oauthClientId.trim() || this.app.state.config.mcpServers[this.editingId]?.oauth?.clientId
+                  ? { oauth: {
+                      ...(this.app.state.config.mcpServers[this.editingId]?.oauth || {}),
+                      clientId: this.draft.oauthClientId.trim() || this.app.state.config.mcpServers[this.editingId]?.oauth?.clientId,
+                    } }
+                  : {}),
                 enabled: true,
-                description: this.draft.token.trim() ? 'Authenticated HTTP MCP' : 'Public/no-login HTTP MCP',
+                description: this.draft.token.trim() ? 'Authenticated HTTP MCP' : 'HTTP MCP with OAuth support',
               };
 
         if (this.editingId && this.editingId !== id) {
@@ -130,10 +147,12 @@ export class McpModal {
     else if (ev.name === 'down') this.idx = Math.min(Math.max(0, list.length - 1), this.idx + 1);
     else if (ev.name === 'a' || (ev.name === 'text' && ev.text === 'a')) {
       this.editingId = null;
-      this.draft = { id: '', name: '', type: 'http', target: '', token: '' };
+      this.draft = { id: '', name: '', type: 'http', target: '', token: '', oauthClientId: '' };
       this.formField = 0;
       this.statusMsg = '';
       this.step = 'form';
+    } else if ((ev.name === 'o' || (ev.name === 'text' && ev.text.toLowerCase() === 'o')) && list[this.idx]) {
+      await this.startOAuthLogin(list[this.idx]);
     } else if ((ev.name === 'e' || (ev.name === 'text' && ev.text === 'e')) && list[this.idx]) {
       const s = list[this.idx];
       this.editingId = s.id;
@@ -143,6 +162,7 @@ export class McpModal {
         type: s.type || 'http',
         target: s.type === 'stdio' ? [s.command, ...(s.args || [])].join(' ') : s.url || '',
         token: s.token || '',
+        oauthClientId: s.oauth?.clientId || '',
       };
       this.formField = 0;
       this.statusMsg = '';
@@ -166,6 +186,36 @@ export class McpModal {
     }
   }
 
+  async startOAuthLogin(server) {
+    if (server.type === 'stdio') {
+      this.statusMsg = 'OAuth login is available for HTTP MCP servers; stdio servers use their configured environment.';
+      return;
+    }
+    this.step = 'oauth';
+    this.statusMsg = 'Discovering OAuth metadata and opening the login page…';
+    this.oauthUrl = '';
+    this.oauthController = new AbortController();
+    this.app.render();
+    try {
+      const status = await this.app.state.mcpManager.loginOAuth(server.id, this.app.state.config, {
+        signal: this.oauthController.signal,
+        onAuthorizationUrl: (url) => {
+          this.oauthUrl = url;
+          this.statusMsg = 'Complete sign-in in your browser. Waiting for the local callback…';
+          this.app.render();
+        },
+      });
+      this.statusMsg = `OAuth connected · ${status.count} tools available for ${server.name || server.id}.`;
+    } catch (error) {
+      this.statusMsg = `OAuth login failed: ${error.message}`;
+    } finally {
+      this.step = 'list';
+      this.oauthController = null;
+      await this.app.state.mcpManager?.syncFromConfig(this.app.state.config);
+      this.app.render();
+    }
+  }
+
   render(baseLines, screenW, screenH, tick) {
     const modalW = Math.min(screenW - 4, 86);
     const innerW = modalW - 4;
@@ -176,6 +226,18 @@ export class McpModal {
       lines.push('');
       lines.push(`  ${paint(SPINNER_COLORS[tick % SPINNER_COLORS.length], frame)} ${paint(c.bright, 'Connecting & discovering MCP tools...')}`);
       lines.push('');
+    } else if (this.step === 'oauth') {
+      const frame = SPINNER_FRAMES[tick % SPINNER_FRAMES.length];
+      lines.push('');
+      lines.push(`  ${paint(SPINNER_COLORS[tick % SPINNER_COLORS.length], frame)} ${paint(c.bright, 'MCP OAuth sign-in')}`);
+      lines.push(...wrapText(this.statusMsg, innerW - 4).map((line) => `  ${paint(c.text, line)}`));
+      if (this.oauthUrl) {
+        lines.push('');
+        lines.push(paint(c.accent + c.bold, 'Authorization URL (open manually if browser did not launch):'));
+        lines.push(...wrapText(this.oauthUrl, innerW - 4).map((line) => `  ${paint(c.muted, line)}`));
+      }
+      lines.push('');
+      lines.push(paint(c.muted, 'Esc cancels the login. OAuth tokens are stored in the local config with restricted file permissions.'));
     } else if (this.step === 'form') {
       lines.push(paint(c.accent + c.bold, this.editingId ? `Edit MCP: ${this.editingId}` : 'Add MCP Server (with or without token)'));
       lines.push('');
@@ -188,7 +250,8 @@ export class McpModal {
           label: this.draft.type === 'stdio' ? 'Command        ' : 'MCP URL        ',
           hint: this.draft.type === 'stdio' ? 'e.g. npx -y @modelcontextprotocol/server-filesystem .' : 'e.g. https://mcp.exa.ai/mcp',
         },
-        { k: 'token', label: 'Token (opt.)   ', hint: 'leave empty for login-free public MCP' },
+        { k: 'token', label: 'Bearer token   ', hint: 'optional static token; OAuth is available after saving' },
+        { k: 'oauthClientId', label: 'OAuth client ID', hint: 'optional; used if dynamic client registration is unavailable' },
       ];
       fields.forEach((f, idx) => {
         const active = idx === this.formField;
@@ -219,7 +282,9 @@ export class McpModal {
             : st?.error
               ? paint(c.err, '✕ error')
               : paint(c.warn, '◐ pending');
-        const auth = s.token ? paint(c.muted, ' [token]') : paint(c.muted, ' [no-login]');
+        const auth = s.oauth?.accessToken ? paint(c.ok, ' [OAuth connected]')
+          : s.oauth?.clientId ? paint(c.accent, ' [OAuth ready]')
+            : s.token ? paint(c.muted, ' [token]') : paint(c.muted, ' [no-login]');
         const target = s.type === 'stdio' ? `${s.command} ${(s.args || []).join(' ')}` : s.url;
         return truncateAnsi(
           `${paint(c.bright + c.bold, (s.name || s.id).padEnd(16))} ${badge}${auth}  ${paint(c.muted, target)}`,
@@ -244,7 +309,7 @@ export class McpModal {
         lines.push(paint(c.ok, truncateAnsi(this.statusMsg, innerW)));
       }
       lines.push('');
-      lines.push(paint(c.muted, 'Enter/Space toggle · a add · e edit · r refresh · Ctrl+D+Enter delete · Esc close'));
+      lines.push(paint(c.muted, 'Enter/Space toggle · a add · e edit · o OAuth login · r refresh · Ctrl+D delete · Esc close'));
     }
 
     return compositeCenteredModal(baseLines, screenW, screenH, {

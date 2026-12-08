@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process';
 import { parseSSE } from '../providers/sse.js';
+import { refreshMcpOAuthToken } from './oauth.js';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 export class HttpMcpClient {
-  constructor(serverConfig) {
+  constructor(serverConfig, { onOAuthUpdate } = {}) {
     this.config = serverConfig;
+    this.onOAuthUpdate = onOAuthUpdate;
     this.sessionId = null;
     this.nextId = 1;
     this.initialized = false;
@@ -17,7 +19,10 @@ export class HttpMcpClient {
       Accept: 'application/json, text/event-stream',
       ...(this.config.headers || {}),
     };
-    if (this.config.token) {
+    const accessToken = this.config.oauth?.accessToken;
+    if (accessToken) {
+      headers.Authorization = `${this.config.oauth.tokenType || 'Bearer'} ${accessToken}`;
+    } else if (this.config.token) {
       headers.Authorization = this.config.token.startsWith('Bearer ')
         ? this.config.token
         : `Bearer ${this.config.token}`;
@@ -28,7 +33,7 @@ export class HttpMcpClient {
     return headers;
   }
 
-  async rpc(method, params = {}, { isNotification = false } = {}) {
+  async rpc(method, params = {}, { isNotification = false, authRetried = false } = {}) {
     const payload = {
       jsonrpc: '2.0',
       ...(isNotification ? {} : { id: this.nextId++ }),
@@ -45,6 +50,13 @@ export class HttpMcpClient {
         body: JSON.stringify(payload),
         signal: ctrl.signal,
       });
+
+      if (res.status === 401 && !authRetried && this.config.oauth?.refreshToken) {
+        this.config.oauth = await refreshMcpOAuthToken(this.config.oauth);
+        await this.onOAuthUpdate?.(this.config.oauth);
+        if (res.body) await res.body.cancel().catch(() => {});
+        return this.rpc(method, params, { isNotification, authRetried: true });
+      }
 
       const sid = res.headers.get('mcp-session-id');
       if (sid) this.sessionId = sid;

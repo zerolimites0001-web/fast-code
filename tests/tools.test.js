@@ -10,6 +10,17 @@ test('bash defaults to the user home directory, not the project directory', asyn
   assert.ok(result.output.includes(os.homedir()));
 });
 
+test('Esc abort kills an active shell command promptly', async () => {
+  const controller = new AbortController();
+  const command = toolBash({ command: 'node -e "setTimeout(() => {}, 30000)"' }, process.cwd(), { signal: controller.signal });
+  setTimeout(() => controller.abort(), 80);
+  const startedAt = Date.now();
+  const result = await command;
+  assert.ok(Date.now() - startedAt < 3000, 'the command should stop promptly');
+  assert.match(result.output, /Command aborted/);
+  assert.equal(result.isError, true);
+});
+
 test('bash can explicitly use a path relative to the project', async () => {
   const projectDir = process.cwd();
   const result = await toolBash({ command: 'pwd', cwd: '.' }, projectDir);

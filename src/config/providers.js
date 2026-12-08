@@ -136,7 +136,7 @@ export function resolveProvider(providerId, config) {
       label: custom.label || providerId,
       protocol: custom.protocol || 'openai',
       baseUrl: (custom.baseUrl || '').replace(/\/+$/, ''),
-      envKeys: custom.envKey ? [custom.envKey] : [],
+      envKeys: Array.isArray(custom.envKeys) ? custom.envKeys : custom.envKey ? [custom.envKey] : [],
       defaultModel: custom.defaultModel || '',
       modelsEndpoint: custom.modelsEndpoint || '/models',
       requiresKey: custom.requiresKey ?? true,

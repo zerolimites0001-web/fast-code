@@ -1,6 +1,7 @@
 import { loadCache, saveCache } from '../storage/cache.js';
 import { isReasoningModelId } from './thinking.js';
 import { fetchWithRetry } from './retry.js';
+import { normalizeModelsDevProvider } from './models-dev-providers.js';
 
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 9000;
@@ -61,12 +62,13 @@ async function fetchJson(url, headers = {}) {
 export async function ensureModelsDevCatalog(force = false) {
   const cache = await getCache();
   const age = Date.now() - (cache.modelsDev?.fetchedAt || 0);
-  if (!force && cache.modelsDev?.providers && age < CACHE_TTL_MS) {
+  if (!force && cache.modelsDev?.providers && cache.modelsDev?.providerSpecs && age < CACHE_TTL_MS) {
     return cache.modelsDev;
   }
   try {
     const raw = await fetchJson('https://models.dev/api.json');
     const providers = {};
+    const providerSpecs = {};
     const flatBySlug = {};
 
     for (const [provKey, provObj] of Object.entries(raw || {})) {
@@ -96,13 +98,15 @@ export async function ensureModelsDevCatalog(force = false) {
         if (!flatBySlug[short.toLowerCase()]) flatBySlug[short.toLowerCase()] = entry;
       }
       providers[provKey.toLowerCase()] = pMap;
+      const spec = normalizeModelsDevProvider(provKey, provObj);
+      if (spec) providerSpecs[spec.id] = spec;
     }
 
-    cache.modelsDev = { fetchedAt: Date.now(), providers, flatBySlug };
+    cache.modelsDev = { fetchedAt: Date.now(), providers, providerSpecs, flatBySlug };
     await saveCache(cache).catch(() => {});
     return cache.modelsDev;
   } catch {
-    return cache.modelsDev || { providers: {}, flatBySlug: {} };
+    return cache.modelsDev || { providers: {}, providerSpecs: {}, flatBySlug: {} };
   }
 }
 

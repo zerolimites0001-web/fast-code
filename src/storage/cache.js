@@ -9,6 +9,7 @@ export async function loadCache() {
       updatedAt: parsed.updatedAt || {},
       providers: parsed.providers || {},
       openrouterCatalog: parsed.openrouterCatalog || null,
+      modelsDev: parsed.modelsDev || null,
     };
   } catch {
     return { updatedAt: {}, providers: {}, openrouterCatalog: null };
