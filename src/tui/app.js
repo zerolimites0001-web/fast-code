@@ -557,6 +557,10 @@ export class TuiApp {
       },
       onSubagentStart: () => this.scheduleRender(),
       onSubagentUpdate: () => this.scheduleRender(),
+      onSubagentMessage: (item) => {
+        this.pushNotice(item.urgent ? 'warn' : 'info', `Message from ${item.from}: ${item.message}`);
+        this.scheduleRender();
+      },
       onToolDone: (tv, res) => {
         if (tv) {
           tv.status = res.isError ? 'error' : 'ok';

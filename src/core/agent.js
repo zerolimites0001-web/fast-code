@@ -1,6 +1,8 @@
 import { estimateCost } from '../providers/metadata.js';
 import { streamChat } from '../providers/index.js';
-import { resolveApiKey } from '../providers/registry.js';
+import { listAllProviders, resolveApiKey, resolveProvider } from '../providers/registry.js';
+import { getModelMetadata } from '../providers/metadata.js';
+import { BackgroundJobManager } from '../tools/jobs.js';
 import { createSessionRecord, saveSession } from '../storage/sessions.js';
 import { authorizeTool, executeTool, getActiveToolDefinitions, isToolAllowedInMode } from '../tools/index.js';
 import { formatTokens } from '../utils/format.js';
@@ -9,6 +11,13 @@ import { getActiveThinking } from '../providers/thinking.js';
 
 const MAX_AGENT_STEPS = 25;
 const MAX_SUBAGENT_STEPS = 10;
+
+function authorizeWithQueue(state, tc, hooks, summary) {
+  const run = () => authorizeTool(tc, state.config.permissionMode, state.sessionAllowed, hooks.askPermission, summary);
+  const result = (state.permissionQueue || Promise.resolve()).then(run, run);
+  state.permissionQueue = result.then(() => undefined, () => undefined);
+  return result;
+}
 
 export function estimateMessagesTokens(messages) {
   let chars = 0;
@@ -54,7 +63,13 @@ export function createAgentState({
     sessionAllowed: new Set(),
     usage,
     abortController: null,
+    activeRequestController: null,
     subagents: [],
+    subagentProfile: sess.subagentProfile || null,
+    nextSubagentProfile: null,
+    subagentInbox: [],
+    inboxWaiters: new Set(),
+    backgroundJobs: new BackgroundJobManager(),
   };
 }
 
@@ -82,10 +97,42 @@ export function summarizeToolArgs(name, args) {
   return JSON.stringify(args).slice(0, 64);
 }
 
+function sendSubagentMessage(parentState, record, message, urgent, hooks) {
+  const item = { from: record.role, agentId: record.id, message: String(message || '').trim(), urgent: Boolean(urgent), at: Date.now() };
+  parentState.subagentInbox ||= [];
+  parentState.subagentInbox.push(item);
+  record.events.push({ type: 'message', text: `To main agent${urgent ? ' · urgent' : ''}: ${item.message}` });
+  hooks.onSubagentMessage?.(item);
+  hooks.onSubagentUpdate?.(record);
+  for (const wake of [...(parentState.inboxWaiters || [])]) wake(item);
+  if (item.urgent) parentState.activeRequestController?.abort(new Error(`Urgent update from ${record.role}`));
+  return { output: `Sent ${urgent ? 'urgent ' : ''}update to the main agent.`, isError: false };
+}
+
 async function runSingleSubagent(parentState, task, signal, hooks, record) {
   const role = record.role;
+  const profile = task.provider_id || task.model
+    ? { ...(parentState.subagentProfile || {}), providerId: task.provider_id || parentState.subagentProfile?.providerId, model: task.model || parentState.subagentProfile?.model }
+    : record.profile || parentState.subagentProfile || {};
+  const providerId = profile.providerId || parentState.provider.id;
+  const provider = resolveProvider(providerId, parentState.config);
+  if (!provider) {
+    record.status = 'error';
+    record.statusText = 'Failed';
+    record.error = `Subagent provider is not configured: ${providerId}`;
+    record.events.push({ type: 'error', text: record.error });
+    hooks.onSubagentUpdate?.(record);
+    return `### Subagent: ${role}\n${record.error}`;
+  }
+  const model = profile.model || parentState.config.defaultModels?.[provider.id] || provider.defaultModel || parentState.model;
+  const apiKey = resolveApiKey(provider, parentState.config);
+  const meta = provider.id === parentState.provider.id && model === parentState.model
+    ? parentState.meta
+    : await getModelMetadata(provider, model, apiKey, parentState.config);
+  record.providerId = provider.id;
+  record.model = model;
+  record.profile = { providerId: provider.id, model };
   const allowWrites = parentState.agentMode === 'build' && Boolean(task.allow_writes);
-  const apiKey = resolveApiKey(parentState.provider, parentState.config);
   const mcpTools = parentState.mcpManager ? parentState.mcpManager.getToolDefinitions() : [];
   const tools = getActiveToolDefinitions({
     agentMode: parentState.agentMode,
@@ -94,7 +141,8 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
     allowSubagentWrites: allowWrites,
   });
   const subMessages = [{ role: 'user', content: task.prompt }];
-  const subThinking = getActiveThinking(parentState.config, parentState.provider, parentState.model, parentState.meta);
+  record.messages = subMessages;
+  const subThinking = getActiveThinking(parentState.config, provider, model, meta);
   const systemPrompt = [
     `You are a focused subagent (${role}) spawned by fast-code in ${parentState.cwd}.`,
     'Complete the assigned subtask accurately using available tools and return a concise, factual summary.',
@@ -115,9 +163,9 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
       record.statusText = step === 0 ? 'Thinking' : 'Continuing';
       update();
       const res = await streamChat({
-        provider: parentState.provider,
+        provider,
         apiKey,
-        model: parentState.model,
+        model,
         systemPrompt,
         messages: subMessages,
         tools,
@@ -136,7 +184,7 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
       if (res.usage) {
         parentState.usage.inputTokens += res.usage.inputTokens || 0;
         parentState.usage.outputTokens += res.usage.outputTokens || 0;
-        const cost = estimateCost(parentState.meta, res.usage);
+        const cost = estimateCost(meta, res.usage);
         if (cost != null) parentState.usage.costUsd += cost;
       }
 
@@ -158,12 +206,22 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
         record.events.push({ type: 'tool', text: `${tc.name} · ${summary}` });
         hooks.onSubagentStep?.(role, tc.name, summary);
         update();
-        const out = await executeTool(tc.name, tc.args, {
-          cwd: parentState.cwd,
-          signal,
-          state: parentState,
-          mcpManager: parentState.mcpManager,
-        });
+        let out;
+        if (!tools.some((tool) => tool.name === tc.name) || !isToolAllowedInMode(tc.name, parentState.agentMode)) {
+          out = { output: `Denied: ${tc.name} is not enabled for this subagent task.`, isError: true };
+        } else if (!(await authorizeWithQueue(parentState, tc, hooks, `[${role}] ${summary}`))) {
+          out = { output: 'Denied: explicit approval was not granted.', isError: true };
+        } else {
+          out = await executeTool(tc.name, tc.args, {
+            cwd: parentState.cwd,
+            signal,
+            state: parentState,
+            mcpManager: parentState.mcpManager,
+            backgroundJobs: parentState.backgroundJobs,
+            owner: record.id,
+            notifyParent: (args) => sendSubagentMessage(parentState, record, args.message, args.urgent, hooks),
+          });
+        }
         subMessages.push({
           role: 'tool',
           toolCallId: tc.id,
@@ -188,10 +246,22 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
   return `### Subagent: ${role}\n${record.status === 'interrupted' ? '(interrupted)' : finalText || record.error || '(no response)'}`;
 }
 
+function drainSubagentInbox(state) {
+  const updates = state.subagentInbox?.splice(0) || [];
+  if (!updates.length) return false;
+  const text = updates.map((item) => `[${item.urgent ? 'URGENT ' : ''}SUBAGENT ${item.from}]: ${item.message}`).join('\n');
+  state.messages.push({ role: 'user', content: `Subagent update(s) for the main agent:\n${text}\nHandle these messages and continue the current task.` });
+  return true;
+}
+
 export async function runAgentTurn(state, userText, hooks = {}) {
   const abortCtrl = new AbortController();
   state.abortController = abortCtrl;
+  state.subagentInbox ||= [];
+  state.inboxWaiters ||= new Set();
+  state.backgroundJobs ||= new BackgroundJobManager();
   state.messages.push({ role: 'user', content: userText });
+  drainSubagentInbox(state);
   state.session.messages = state.messages;
   state.session.providerId = state.provider.id;
   state.session.model = state.model;
@@ -205,6 +275,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
   try {
     for (let step = 0; step < MAX_AGENT_STEPS; step++) {
       if (abortCtrl.signal.aborted) break;
+      drainSubagentInbox(state);
 
       const apiKey = resolveApiKey(state.provider, state.config);
       const mcpTools = state.mcpManager ? state.mcpManager.getToolDefinitions() : [];
@@ -213,7 +284,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         mcpTools,
       });
 
-      const systemPrompt = buildSystemPrompt({
+      let systemPrompt = buildSystemPrompt({
         cwd: state.cwd,
         memoryFiles: state.memoryFiles,
         systemMd: state.systemMd,
@@ -223,30 +294,59 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         agentMode: state.agentMode,
         mcpTools,
       });
+      const providerOptions = listAllProviders(state.config).map((provider) => `${provider.id} (${provider.label})`).join(', ');
+      systemPrompt += `\n\nSubagent orchestration: available provider IDs are ${providerOptions}. Use configure_subagents to set a session default or one-batch temporary provider/model; spawn_agents task fields provider_id/model are per-task overrides. Spawned agents have separate message histories. Background commands return job IDs; use wait_command/command_status/stop_command. Use wait_agents to pause; notify_parent with urgent=true interrupts this response and wakes you with the message.`;
+      if (state.subagentProfile) systemPrompt += `\nCurrent subagent default: ${state.subagentProfile.providerId} / ${state.subagentProfile.model}.`;
 
       const activeThinking = getActiveThinking(state.config, state.provider, state.model, state.meta);
 
       hooks.onStatus?.(step === 0 ? 'Thinking' : 'Continuing', state.agentMode.toUpperCase());
       const assistantView = hooks.onAssistantStart?.() || null;
+      const requestController = new AbortController();
+      const abortRequest = () => requestController.abort(abortCtrl.signal.reason);
+      if (abortCtrl.signal.aborted) abortRequest();
+      else abortCtrl.signal.addEventListener('abort', abortRequest, { once: true });
+      state.activeRequestController = requestController;
+      let result;
+      try {
+        result = await streamChat({
+          provider: state.provider,
+          apiKey,
+          model: state.model,
+          systemPrompt,
+          messages: state.messages,
+          tools: activeTools,
+          temperature: state.config.temperature,
+          maxTokens: state.config.maxTokens,
+          thinkingConfig: activeThinking.request,
+          signal: requestController.signal,
+          onThinking: (chunk) => hooks.onAssistantThinking?.(assistantView, chunk),
+          onText: (chunk) => hooks.onAssistantText?.(assistantView, chunk),
+        });
+      } catch (error) {
+        state.activeRequestController = null;
+        abortCtrl.signal.removeEventListener('abort', abortRequest);
+        if (abortCtrl.signal.aborted) throw error;
+        if (state.subagentInbox.length) {
+          const partial = { role: 'assistant', content: assistantView?.text || '', thinking: assistantView?.thinking || '', toolCalls: [] };
+          if (partial.content || partial.thinking) state.messages.push(partial);
+          hooks.onAssistantDone?.(assistantView, 'Interrupted for a subagent update');
+          drainSubagentInbox(state);
+          continue;
+        }
+        throw error;
+      } finally {
+        state.activeRequestController = null;
+        abortCtrl.signal.removeEventListener('abort', abortRequest);
+      }
 
-      const result = await streamChat({
-        provider: state.provider,
-        apiKey,
-        model: state.model,
-        systemPrompt,
-        messages: state.messages,
-        tools: activeTools,
-        temperature: state.config.temperature,
-        maxTokens: state.config.maxTokens,
-        thinkingConfig: activeThinking.request,
-        signal: abortCtrl.signal,
-        onThinking: (chunk) => {
-          hooks.onAssistantThinking?.(assistantView, chunk);
-        },
-        onText: (chunk) => {
-          hooks.onAssistantText?.(assistantView, chunk);
-        },
-      });
+      if (requestController.signal.aborted && !abortCtrl.signal.aborted && state.subagentInbox.length) {
+        const partial = { role: 'assistant', content: assistantView?.text || '', thinking: assistantView?.thinking || '', toolCalls: [] };
+        if (partial.content || partial.thinking) state.messages.push(partial);
+        hooks.onAssistantDone?.(assistantView, 'Interrupted for a subagent update');
+        drainSubagentInbox(state);
+        continue;
+      }
 
       if (result.usage) {
         const turnIn = result.usage.inputTokens || 0;
@@ -323,13 +423,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
           });
           continue;
         }
-        const allowed = await authorizeTool(
-          tc,
-          state.config.permissionMode,
-          state.sessionAllowed,
-          hooks.askPermission,
-          summary
-        );
+        const allowed = await authorizeWithQueue(state, tc, hooks, summary);
 
         if (!allowed) {
           hooks.onToolDone?.(toolView, { output: 'Denied: explicit approval was not granted.', isError: true });
@@ -349,20 +443,24 @@ export async function runAgentTurn(state, userText, hooks = {}) {
           signal: abortCtrl.signal,
           state,
           mcpManager: state.mcpManager,
-          runSubagents: async (tasks) => {
+          backgroundJobs: state.backgroundJobs,
+          owner: 'main',
+          runSubagents: async (tasks, options = {}) => {
             const limited = (tasks || []).slice(0, 4);
             if (!limited.length) return { output: 'No subagent tasks provided.', isError: true };
             state.subagents ||= [];
-            hooks.onStatus?.(`Running ${limited.length} subagents`, limited.map((t) => t.role).join(', '));
-            const outputs = await Promise.all(limited.map((task, index) => {
+            const batchProfile = state.nextSubagentProfile || state.subagentProfile;
+            state.nextSubagentProfile = null;
+            const records = limited.map((task, index) => {
               const controller = new AbortController();
               const abortChild = () => controller.abort(abortCtrl.signal.reason);
               if (abortCtrl.signal.aborted) abortChild();
               else abortCtrl.signal.addEventListener('abort', abortChild, { once: true });
               const record = {
-                id: `agent-${Date.now()}-${state.subagents.length + index + 1}`,
+                id: `agent-${Date.now().toString(36)}-${state.subagents.length + index + 1}`,
                 role: task.role || `Subagent ${index + 1}`,
                 prompt: task.prompt || '',
+                profile: batchProfile ? { ...batchProfile } : null,
                 status: 'queued',
                 statusText: 'Queued',
                 step: 0,
@@ -373,10 +471,80 @@ export async function runAgentTurn(state, userText, hooks = {}) {
               };
               state.subagents.push(record);
               hooks.onSubagentStart?.(record);
-              return runSingleSubagent(state, task, controller.signal, hooks, record)
+              record.promise = runSingleSubagent(state, task, controller.signal, hooks, record)
+                .then((output) => {
+                  record.result = output;
+                  return output;
+                })
+                .catch((error) => {
+                  record.status = 'error';
+                  record.statusText = 'Failed';
+                  record.error = error.message || String(error);
+                  hooks.onSubagentUpdate?.(record);
+                  return `### Subagent: ${record.role}\n${record.error}`;
+                })
                 .finally(() => abortCtrl.signal.removeEventListener('abort', abortChild));
-            }));
+              return record;
+            });
+            hooks.onStatus?.(`Spawned ${records.length} subagents`, records.map((record) => record.role).join(', '));
+            if (options.background !== false) {
+              return {
+                output: `Started ${records.length} subagent(s) in parallel: ${records.map((record) => `${record.id} (${record.role})`).join(', ')}. Continue working or call wait_agents when you need their results.`,
+                isError: false,
+              };
+            }
+            const outputs = await Promise.all(records.map((record) => record.promise));
             return { output: outputs.join('\n\n'), isError: false };
+          },
+          configureSubagents: async (args = {}) => {
+            const scope = args.scope || 'session';
+            if (scope === 'clear') {
+              state.subagentProfile = null;
+              state.nextSubagentProfile = null;
+              state.session.subagentProfile = null;
+              return { output: 'Cleared the subagent provider/model profile; subagents now inherit the main agent settings.', isError: false };
+            }
+            const prior = scope === 'next_batch' ? state.nextSubagentProfile || state.subagentProfile : state.subagentProfile;
+            const providerId = args.provider_id || prior?.providerId || state.provider.id;
+            const provider = resolveProvider(providerId, state.config);
+            if (!provider) return { output: `Provider is not configured: ${providerId}`, isError: true };
+            const model = args.model || (prior?.providerId === providerId ? prior.model : '') || state.config.defaultModels?.[providerId] || provider.defaultModel || state.model;
+            if (!model) return { output: `No model is configured for provider ${providerId}. Specify model explicitly.`, isError: true };
+            const profile = { providerId, model };
+            if (scope === 'next_batch') {
+              state.nextSubagentProfile = profile;
+              return { output: `Temporary subagent profile set for the next spawn_agents batch: ${providerId} / ${model}.`, isError: false };
+            }
+            state.subagentProfile = profile;
+            state.session.subagentProfile = profile;
+            return { output: `Session default subagent profile set to ${providerId} / ${model}.`, isError: false };
+          },
+          waitSubagents: async ({ ids, timeout_ms: timeoutMs } = {}) => {
+            const selected = (state.subagents || []).filter((record) =>
+              Array.isArray(ids) && ids.length > 0
+                ? ids.includes(record.id)
+                : ['running', 'queued'].includes(record.status) || !record.reported
+            );
+            if (!selected.length) return { output: 'No active or unreported subagent sessions.', isError: false };
+            const pending = selected.filter((record) => record.status === 'running' || record.status === 'queued');
+            let wakeMessage = null;
+            let wake;
+            let timer;
+            const timeout = Math.min(300_000, Math.max(0, Number(timeoutMs) || 30_000));
+            const wakePromise = new Promise((resolve) => {
+              wake = (item) => { wakeMessage = item; resolve('message'); };
+              state.inboxWaiters.add(wake);
+            });
+            const timeoutPromise = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), timeout); });
+            const completionPromise = Promise.all(pending.map((record) => record.promise)).then(() => 'complete');
+            const result = pending.length ? await Promise.race([completionPromise, wakePromise, timeoutPromise]) : 'complete';
+            clearTimeout(timer);
+            state.inboxWaiters.delete(wake);
+            const summaries = selected.map((record) => {
+              if (!['running', 'queued'].includes(record.status)) record.reported = true;
+              return `${record.id} · ${record.role} · ${record.status}${record.result ? `\n${record.result}` : ''}`;
+            }).join('\n\n');
+            return { output: `${result === 'message' ? `Woken by ${wakeMessage.from}${wakeMessage.urgent ? ' (urgent)' : ''}: ${wakeMessage.message}\n\n` : ''}${result === 'timeout' ? `Wait timed out after ${timeout}ms; agents continue in background.\n\n` : ''}${summaries}`, isError: false };
           },
         });
 
@@ -415,6 +583,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
     hooks.onStatus?.(null, '');
     state.session.usage = state.usage;
     state.session.messages = state.messages;
+    state.session.subagentProfile = state.subagentProfile || null;
     await saveSession(state.session).catch(() => {});
   }
 }
