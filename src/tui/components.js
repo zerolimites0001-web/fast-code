@@ -247,6 +247,68 @@ function renderToolCard(item, width, tick) {
   });
 }
 
+function providerMessage(value, depth = 0) {
+  if (depth > 5 || value == null) return '';
+  if (typeof value === 'string') {
+    try { return providerMessage(JSON.parse(value), depth + 1); } catch { return value; }
+  }
+  if (Array.isArray(value)) return value.map((entry) => providerMessage(entry, depth + 1)).filter(Boolean).join('; ');
+  if (typeof value !== 'object') return '';
+  for (const key of ['message', 'detail', 'error_description', 'description']) {
+    if (typeof value[key] === 'string' && value[key].trim()) return value[key].trim();
+  }
+  for (const key of ['error', 'errors', 'details', 'cause', 'response', 'data']) {
+    if (value[key] != null) {
+      const nested = providerMessage(value[key], depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return '';
+}
+
+function renderErrorCard(message, width) {
+  const raw = String(message || 'Unknown error').trim();
+  const lower = raw.toLowerCase();
+  const title = /429|rate.?limit|too many requests/.test(lower)
+    ? 'Request limit reached'
+    : /timeout|timed out|deadline exceeded/.test(lower)
+      ? 'Request timed out'
+      : /401|403|unauthori[sz]ed|api key|authentication/.test(lower)
+        ? 'Authentication or permission failed'
+        : /network|fetch failed|econn|socket/.test(lower)
+          ? 'Connection problem'
+          : 'Something went wrong';
+  const cleaned = raw
+    .replace(/^Error in [^:]+:\s*/i, '')
+    .replace(/^\s*(?:✕\s*)?Error:\s*/i, '')
+    .replace(/^\s*\[[^\]]+\]\s*/i, '');
+  const httpMatch = cleaned.match(/^(.*?\bHTTP\s+\d{3})\s*:\s*([\s\S]*)$/i);
+  let detailText = cleaned;
+  if (httpMatch) {
+    const humanMessage = providerMessage(httpMatch[2]);
+    if (humanMessage) detailText = `${httpMatch[1]}: ${humanMessage}`;
+  } else {
+    const humanMessage = providerMessage(cleaned);
+    if (humanMessage) detailText = humanMessage;
+  }
+  const details = wrapText(detailText, Math.max(18, width - 10)).slice(0, 5);
+  const hint = /429|rate.?limit|too many requests/.test(lower)
+    ? 'Wait a moment, then retry.'
+    : /401|403|unauthori[sz]ed|api key|authentication/.test(lower)
+      ? 'Check the provider and API key settings.'
+      : /timeout|network|fetch failed|econn|socket/.test(lower)
+        ? 'Check your connection and try again.'
+        : 'Review the details and try a different approach.';
+  return renderBox({
+    title: `✕ ${title}`,
+    rightTitle: 'ERROR',
+    lines: [...details.map((line) => paint(c.text, line)), '', paint(c.muted, `Tip: ${hint}`)],
+    width: Math.max(24, width),
+    borderColor: c.err,
+    titleColor: c.err,
+  });
+}
+
 export function renderTranscript({ items, width, showThinking, busyState, tick, onToolRow }) {
   const out = [];
   const contentW = Math.max(24, width - 4);
@@ -256,7 +318,9 @@ export function renderTranscript({ items, width, showThinking, busyState, tick, 
       const wrapped = wrapText(item.text, contentW - 3);
       out.push('');
       wrapped.forEach((ln, idx) => {
-        const prefix = idx === 0 ? paint(c.brand + c.bold, ' ❯ ') : '   ';
+        const prefix = idx === 0
+          ? item.queued ? paint(c.warn + c.bold, ' ◷ QUEUED ❯ ') : paint(c.brand + c.bold, ' ❯ ')
+          : '   ';
         out.push(paint(c.userBg, padRightAnsi(`${prefix}${paint(c.bright, ln)}`, width)));
       });
     } else if (item.type === 'assistant') {
@@ -289,9 +353,14 @@ export function renderTranscript({ items, width, showThinking, busyState, tick, 
       out.push(...card);
       for (let i = 0; i < card.length; i++) onToolRow?.(firstCardLine + i, item);
     } else if (item.type === 'notice') {
-      const col = item.level === 'error' ? c.err : item.level === 'warn' ? c.warn : item.level === 'ok' ? c.ok : c.accent;
-      for (const ln of wrapText(item.text, contentW)) {
-        out.push(` ${paint(col, 'ℹ')} ${paint(c.text, ln)}`);
+      if (item.level === 'error') {
+        out.push('');
+        out.push(...renderErrorCard(item.text, contentW));
+      } else {
+        const col = item.level === 'warn' ? c.warn : item.level === 'ok' ? c.ok : c.accent;
+        for (const ln of wrapText(item.text, contentW)) {
+          out.push(` ${paint(col, item.level === 'warn' ? '⚠' : item.level === 'ok' ? '✓' : 'ℹ')} ${paint(c.text, ln)}`);
+        }
       }
     }
   }

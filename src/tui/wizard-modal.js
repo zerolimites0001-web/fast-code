@@ -1,4 +1,5 @@
-import { fetchProviderModels } from '../providers/metadata.js';
+import { ensureModelsDevCatalog, fetchProviderModels } from '../providers/metadata.js';
+import { listModelsDevProviders } from '../providers/models-dev-providers.js';
 import { mergeCustomModels } from '../providers/custom-models.js';
 import { listAllProviders, resolveApiKey, resolveProvider } from '../providers/registry.js';
 import { saveConfig } from '../storage/config.js';
@@ -11,7 +12,11 @@ export class ConnectWizardModal {
     this.app = app;
     this.step = 'pick-provider'; // 'pick-provider' | 'custom-form' | 'api-key' | 'testing' | 'pick-model'
     this.providers = listAllProviders(app.state.config);
+    this.providerFilter = '';
+    this.modelsDevLoading = true;
+    this.modelsDevError = '';
     this.idx = Math.max(0, this.providers.findIndex((p) => p.id === app.state.provider.id));
+    this.loadModelsDevProviders();
     this.customField = 0;
     this.customDraft = {
       id: '',
@@ -27,6 +32,66 @@ export class ConnectWizardModal {
     this.models = [];
     this.modelFilter = '';
     this.modelIdx = 0;
+  }
+
+  getFilteredProviders() {
+    const query = this.providerFilter.trim().toLowerCase();
+    if (!query) return this.providers;
+    return this.providers.filter((provider) => `${provider.id} ${provider.label} ${provider.badge || ''}`.toLowerCase().includes(query));
+  }
+
+  async loadModelsDevProviders(force = false) {
+    this.modelsDevLoading = true;
+    this.app.render();
+    try {
+      const catalog = await ensureModelsDevCatalog(force);
+      const dynamic = listModelsDevProviders(catalog);
+      const existing = new Set(this.providers.map((provider) => provider.id));
+      this.providers.push(...dynamic.filter((provider) => !existing.has(provider.id)));
+      this.providers.sort((a, b) => a.label.localeCompare(b.label));
+      this.idx = Math.max(0, this.providers.findIndex((provider) => provider.id === this.app.state.provider.id));
+      this.modelsDevError = dynamic.length ? '' : 'No additional compatible endpoints were found in the cached models.dev catalog.';
+    } catch (error) {
+      this.modelsDevError = error.message || 'Could not load models.dev providers.';
+    } finally {
+      this.modelsDevLoading = false;
+      this.app.render();
+    }
+  }
+
+  async selectProvider(provider) {
+    if (provider.isModelsDev && provider.needsEndpoint) {
+      this.customDraft = {
+        id: provider.id,
+        label: provider.label,
+        protocol: provider.protocol,
+        baseUrl: '',
+        defaultModel: provider.defaultModel,
+      };
+      this.customField = 3;
+      this.errorMsg = `models.dev lists ${provider.label}, but does not publish an API URL. Enter the provider's compatible endpoint.`;
+      this.step = 'custom-form';
+      return;
+    }
+    if (provider.isModelsDev) {
+      this.app.state.config.customProviders[provider.id] = {
+        label: provider.label,
+        protocol: provider.protocol,
+        baseUrl: provider.baseUrl,
+        defaultModel: provider.defaultModel,
+        modelsEndpoint: provider.modelsEndpoint,
+        envKeys: provider.envKeys,
+        requiresKey: provider.requiresKey,
+        notes: provider.notes,
+        source: 'models.dev',
+      };
+      await saveConfig(this.app.state.config);
+      this.providers = listAllProviders(this.app.state.config);
+      provider = resolveProvider(provider.id, this.app.state.config);
+    }
+    this.selectedProvider = provider;
+    this.apiKeyInput = '';
+    this.step = 'api-key';
   }
 
   getFilteredModels() {
@@ -51,18 +116,25 @@ export class ConnectWizardModal {
     }
 
     if (this.step === 'pick-provider') {
-      const total = this.providers.length + 1; // last item = + Add Custom Provider
+      const filtered = this.getFilteredProviders();
+      const total = filtered.length + 1; // last item = + Add Custom Provider
       if (ev.name === 'up') this.idx = (this.idx - 1 + total) % total;
       else if (ev.name === 'down') this.idx = (this.idx + 1) % total;
-      else if (ev.name === 'enter') {
+      else if (ev.name === 'backspace') {
+        this.providerFilter = this.providerFilter.slice(0, -1);
+        this.idx = 0;
+      } else if (ev.name === 'text' || ev.name === 'paste') {
+        this.providerFilter += ev.text.replace(/[\r\n]/g, '');
+        this.idx = 0;
+      } else if (ev.ctrl && ev.name === 'r') {
+        this.loadModelsDevProviders(true);
+      } else if (ev.name === 'enter') {
         this.errorMsg = '';
-        if (this.idx === this.providers.length) {
+        if (this.idx === filtered.length) {
           this.step = 'custom-form';
           this.customField = 0;
-        } else {
-          this.selectedProvider = this.providers[this.idx];
-          this.apiKeyInput = '';
-          this.step = 'api-key';
+        } else if (filtered[this.idx]) {
+          await this.selectProvider(filtered[this.idx]);
         }
       }
       return;
@@ -195,13 +267,14 @@ export class ConnectWizardModal {
     const lines = [];
 
     if (this.step === 'pick-provider') {
-      lines.push(paint(c.muted, 'Select an AI provider to connect or add a custom OpenAI/Anthropic/Google endpoint:'));
-      lines.push('');
+      lines.push(paint(c.muted, 'Select a provider discovered from models.dev, a saved provider, or add a custom endpoint:'));
+      lines.push(`${paint(c.muted, 'Filter:')} ${paint(c.bright, this.providerFilter)}${paint(c.brand, '▌')}`);
+      const filteredProviders = this.getFilteredProviders();
       const items = [
-        ...this.providers,
+        ...filteredProviders,
         { id: '__custom__', label: '+ Add Custom Provider', badge: 'OpenAI / Anthropic / Google', isAdd: true },
       ];
-      const listLines = renderSelectableList(items, this.idx, Math.min(12, screenH - 12), innerW, (p) => {
+      const listLines = renderSelectableList(items, this.idx, Math.min(11, screenH - 13), innerW, (p) => {
         if (p.isAdd) {
           return `${paint(c.brand + c.bold, p.label.padEnd(22))} ${paint(c.muted, p.badge)}`;
         }
@@ -209,13 +282,15 @@ export class ConnectWizardModal {
         const dot = hasKey ? paint(c.ok, '● connected') : paint(c.muted, '○ setup    ');
         const active = p.id === this.app.state.provider.id ? paint(c.accent, ' [active]') : '';
         return truncateAnsi(
-          `${paint(c.bright + c.bold, p.label.padEnd(18))} ${dot}  ${paint(c.muted, p.badge)}${active}`,
+          `${paint(c.bright + c.bold, p.label.padEnd(18))} ${dot}  ${paint(p.needsEndpoint ? c.warn : c.muted, p.needsEndpoint ? 'API URL required' : p.badge)}${active}`,
           innerW - 2
         );
       });
       lines.push(...listLines);
+      if (this.modelsDevLoading) lines.push(paint(c.accent, 'Refreshing provider catalog from models.dev…'));
+      else if (this.modelsDevError) lines.push(paint(c.muted, truncateAnsi(this.modelsDevError, innerW)));
       lines.push('');
-      lines.push(paint(c.muted, '↑/↓ navigate · Enter select · Esc close'));
+      lines.push(paint(c.muted, 'Type to filter · ↑/↓ navigate · Enter select · Ctrl+R refresh catalog · Esc close'));
     } else if (this.step === 'custom-form') {
       lines.push(paint(c.accent + c.bold, 'Add Custom Provider'));
       lines.push('');

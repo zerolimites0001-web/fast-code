@@ -54,6 +54,7 @@ export function createAgentState({
     sessionAllowed: new Set(),
     usage,
     abortController: null,
+    subagents: [],
   };
 }
 
@@ -81,8 +82,8 @@ export function summarizeToolArgs(name, args) {
   return JSON.stringify(args).slice(0, 64);
 }
 
-async function runSingleSubagent(parentState, task, signal, hooks) {
-  const role = task.role || 'Subagent';
+async function runSingleSubagent(parentState, task, signal, hooks, record) {
+  const role = record.role;
   const allowWrites = parentState.agentMode === 'build' && Boolean(task.allow_writes);
   const apiKey = resolveApiKey(parentState.provider, parentState.config);
   const mcpTools = parentState.mcpManager ? parentState.mcpManager.getToolDefinitions() : [];
@@ -92,94 +93,112 @@ async function runSingleSubagent(parentState, task, signal, hooks) {
     isSubagent: true,
     allowSubagentWrites: allowWrites,
   });
-
   const subMessages = [{ role: 'user', content: task.prompt }];
-  const subThinking = getActiveThinking(
-    parentState.config,
-    parentState.provider,
-    parentState.model,
-    parentState.meta
-  );
+  const subThinking = getActiveThinking(parentState.config, parentState.provider, parentState.model, parentState.meta);
   const systemPrompt = [
     `You are a focused subagent (${role}) spawned by fast-code in ${parentState.cwd}.`,
-    `Complete the assigned subtask accurately using available tools and return a concise, factual summary.`,
+    'Complete the assigned subtask accurately using available tools and return a concise, factual summary.',
     parentState.systemMd ? `\nOPERATOR SYSTEM INSTRUCTIONS:\n${parentState.systemMd.content}` : '',
     parentState.memoryFiles?.length
       ? `\nProject memory:\n${parentState.memoryFiles.map((m) => `--- ${m.path} ---\n${m.content}`).join('\n\n')}`
       : '',
   ].join('\n');
 
+  const update = () => hooks.onSubagentUpdate?.(record);
   let finalText = '';
-  for (let step = 0; step < MAX_SUBAGENT_STEPS; step++) {
-    if (signal?.aborted) break;
-    const res = await streamChat({
-      provider: parentState.provider,
-      apiKey,
-      model: parentState.model,
-      systemPrompt,
-      messages: subMessages,
-      tools,
-      temperature: parentState.config.temperature,
-      maxTokens: parentState.config.maxTokens,
-      thinkingConfig: subThinking.request,
-      signal,
-    });
-
-    if (res.usage) {
-      parentState.usage.inputTokens += res.usage.inputTokens || 0;
-      parentState.usage.outputTokens += res.usage.outputTokens || 0;
-      const c = estimateCost(parentState.meta, res.usage);
-      if (c != null) parentState.usage.costUsd += c;
-    }
-
-    const msg = {
-      role: 'assistant',
-      content: res.content || '',
-      thinking: res.thinking || '',
-      toolCalls: res.toolCalls || [],
-    };
-    if (res._geminiParts) msg._geminiParts = res._geminiParts;
-    if (res._anthropicBlocks) msg._anthropicBlocks = res._anthropicBlocks;
-    subMessages.push(msg);
-
-    if (res.content) finalText = res.content;
-    if (!res.toolCalls?.length) break;
-
-    for (const tc of res.toolCalls) {
+  try {
+    record.status = 'running';
+    update();
+    for (let step = 0; step < MAX_SUBAGENT_STEPS; step++) {
       if (signal?.aborted) break;
-      const summary = summarizeToolArgs(tc.name, tc.args);
-      hooks.onSubagentStep?.(role, tc.name, summary);
-      const out = await executeTool(tc.name, tc.args, {
-        cwd: parentState.cwd,
+      record.step = step + 1;
+      record.statusText = step === 0 ? 'Thinking' : 'Continuing';
+      update();
+      const res = await streamChat({
+        provider: parentState.provider,
+        apiKey,
+        model: parentState.model,
+        systemPrompt,
+        messages: subMessages,
+        tools,
+        temperature: parentState.config.temperature,
+        maxTokens: parentState.config.maxTokens,
+        thinkingConfig: subThinking.request,
         signal,
-        state: parentState,
-        mcpManager: parentState.mcpManager,
+        onText: (chunk) => {
+          record.currentText = (record.currentText || '') + chunk;
+          record.statusText = 'Responding';
+          update();
+        },
       });
-      subMessages.push({
-        role: 'tool',
-        toolCallId: tc.id,
-        toolName: tc.name,
-        content: out.output,
-        isError: out.isError,
-        ...(out.attachments ? { attachments: out.attachments } : {}),
-      });
-    }
-  }
+      record.currentText = '';
 
-  return `### Subagent: ${role}\n${finalText || '(no response)'}`;
+      if (res.usage) {
+        parentState.usage.inputTokens += res.usage.inputTokens || 0;
+        parentState.usage.outputTokens += res.usage.outputTokens || 0;
+        const cost = estimateCost(parentState.meta, res.usage);
+        if (cost != null) parentState.usage.costUsd += cost;
+      }
+
+      const msg = { role: 'assistant', content: res.content || '', thinking: res.thinking || '', toolCalls: res.toolCalls || [] };
+      if (res._geminiParts) msg._geminiParts = res._geminiParts;
+      if (res._anthropicBlocks) msg._anthropicBlocks = res._anthropicBlocks;
+      subMessages.push(msg);
+      if (res.content) {
+        finalText = res.content;
+        record.events.push({ type: 'assistant', text: res.content });
+        update();
+      }
+      if (!res.toolCalls?.length) break;
+
+      for (const tc of res.toolCalls) {
+        if (signal?.aborted) break;
+        const summary = summarizeToolArgs(tc.name, tc.args);
+        record.statusText = `Running ${tc.name}`;
+        record.events.push({ type: 'tool', text: `${tc.name} · ${summary}` });
+        hooks.onSubagentStep?.(role, tc.name, summary);
+        update();
+        const out = await executeTool(tc.name, tc.args, {
+          cwd: parentState.cwd,
+          signal,
+          state: parentState,
+          mcpManager: parentState.mcpManager,
+        });
+        subMessages.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          toolName: tc.name,
+          content: out.output,
+          isError: out.isError,
+          ...(out.attachments ? { attachments: out.attachments } : {}),
+        });
+        record.events.push({ type: out.isError ? 'error' : 'result', text: String(out.output || '').slice(0, 4000) });
+        update();
+      }
+    }
+    record.status = signal?.aborted ? 'interrupted' : 'completed';
+    record.statusText = record.status === 'interrupted' ? 'Interrupted' : 'Completed';
+  } catch (error) {
+    record.status = signal?.aborted || error.name === 'AbortError' ? 'interrupted' : 'error';
+    record.statusText = record.status === 'interrupted' ? 'Interrupted' : 'Failed';
+    record.error = error.message || String(error);
+    if (record.status === 'error') record.events.push({ type: 'error', text: record.error });
+  }
+  update();
+  return `### Subagent: ${role}\n${record.status === 'interrupted' ? '(interrupted)' : finalText || record.error || '(no response)'}`;
 }
 
 export async function runAgentTurn(state, userText, hooks = {}) {
-  // Pick up SYSTEM.md / AGENTS.md edits without restarting the TUI.
-  await refreshProjectContext(state).catch(() => {});
-
+  const abortCtrl = new AbortController();
+  state.abortController = abortCtrl;
   state.messages.push({ role: 'user', content: userText });
   state.session.messages = state.messages;
   state.session.providerId = state.provider.id;
   state.session.model = state.model;
 
-  const abortCtrl = new AbortController();
-  state.abortController = abortCtrl;
+  // Pick up SYSTEM.md / AGENTS.md edits without restarting the TUI. The abort
+  // controller is already published so Esc works even during this refresh.
+  await refreshProjectContext(state).catch(() => {});
   let lastErrorCallSig = '';
   let repeatErrCount = 0;
 
@@ -333,10 +352,30 @@ export async function runAgentTurn(state, userText, hooks = {}) {
           runSubagents: async (tasks) => {
             const limited = (tasks || []).slice(0, 4);
             if (!limited.length) return { output: 'No subagent tasks provided.', isError: true };
+            state.subagents ||= [];
             hooks.onStatus?.(`Running ${limited.length} subagents`, limited.map((t) => t.role).join(', '));
-            const outputs = await Promise.all(
-              limited.map((t) => runSingleSubagent(state, t, abortCtrl.signal, hooks))
-            );
+            const outputs = await Promise.all(limited.map((task, index) => {
+              const controller = new AbortController();
+              const abortChild = () => controller.abort(abortCtrl.signal.reason);
+              if (abortCtrl.signal.aborted) abortChild();
+              else abortCtrl.signal.addEventListener('abort', abortChild, { once: true });
+              const record = {
+                id: `agent-${Date.now()}-${state.subagents.length + index + 1}`,
+                role: task.role || `Subagent ${index + 1}`,
+                prompt: task.prompt || '',
+                status: 'queued',
+                statusText: 'Queued',
+                step: 0,
+                events: [],
+                currentText: '',
+                startedAt: Date.now(),
+                controller,
+              };
+              state.subagents.push(record);
+              hooks.onSubagentStart?.(record);
+              return runSingleSubagent(state, task, controller.signal, hooks, record)
+                .finally(() => abortCtrl.signal.removeEventListener('abort', abortChild));
+            }));
             return { output: outputs.join('\n\n'), isError: false };
           },
         });

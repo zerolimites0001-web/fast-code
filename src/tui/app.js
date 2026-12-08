@@ -20,6 +20,7 @@ import { CustomModelModal } from './custom-model-modal.js';
 import { ThinkingModal } from './thinking-modal.js';
 import { TuiScreen } from './screen.js';
 import { SessionsModal } from './sessions-modal.js';
+import { AgentsModal } from './agents-modal.js';
 import { ConnectWizardModal } from './wizard-modal.js';
 
 export function buildTranscriptFromMessages(messages) {
@@ -80,6 +81,8 @@ export class TuiApp {
     this.activeModal = null;
     this.pendingPermission = null;
     this.busyState = null;
+    this.turnPromise = null;
+    this.messageQueue = [];
     this.tick = 0;
     this.animTimer = null;
     this.exitResolver = null;
@@ -468,26 +471,34 @@ export class TuiApp {
     this.scheduleRender();
   }
 
-  async handleSubmittedInput(expandedText, displayText = expandedText) {
+  async handleSubmittedInput(expandedText, displayText = expandedText, queuedView = null) {
     if (expandedText.startsWith('/')) {
       await this.handleSlashCommand(expandedText);
       return;
     }
-    if (this.busyState) {
-      this.pushNotice('warn', 'Agent is busy. Press Esc or Ctrl+C to interrupt.');
+    if (this.turnPromise || this.busyState) {
+      const view = queuedView || { type: 'user', text: displayText, queued: true };
+      view.queued = true;
+      if (!queuedView) this.transcript.push(view);
+      const queuePosition = this.messageQueue.length + 1;
+      this.messageQueue.push({ expandedText, displayText, view });
+      this.pushNotice('info', `Message queued (#${queuePosition}); it will run after the current turn.`);
+      this.scheduleRender();
       return;
     }
 
-    this.transcript.push({ type: 'user', text: displayText });
+    const userView = queuedView || { type: 'user', text: displayText };
+    userView.queued = false;
+    if (!queuedView) this.transcript.push(userView);
     this.scrollOffset = 0;
     this.busyState = { label: 'Thinking', detail: this.state.agentMode.toUpperCase(), startedAt: Date.now() };
     this.render();
 
     let activeToolView = null;
 
-    runAgentTurn(this.state, expandedText, {
+    const turn = runAgentTurn(this.state, expandedText, {
       onStatus: (label, detail) => {
-        this.busyState = label ? { label, detail, startedAt: Date.now() } : null;
+        if (label) this.busyState = { label, detail, startedAt: Date.now() };
         this.scheduleRender();
       },
       onAssistantStart: () => {
@@ -544,6 +555,8 @@ export class TuiApp {
           this.scheduleRender();
         }
       },
+      onSubagentStart: () => this.scheduleRender(),
+      onSubagentUpdate: () => this.scheduleRender(),
       onToolDone: (tv, res) => {
         if (tv) {
           tv.status = res.isError ? 'error' : 'ok';
@@ -565,6 +578,20 @@ export class TuiApp {
           };
           this.scheduleRender();
         }),
+    });
+    this.turnPromise = turn;
+    turn.finally(() => {
+      if (this.turnPromise !== turn) return;
+      this.turnPromise = null;
+      this.busyState = null;
+      this.pendingPermission = null;
+      const next = this.messageQueue.shift();
+      if (next) {
+        next.view.queued = false;
+        this.handleSubmittedInput(next.expandedText, next.displayText, next.view);
+      } else {
+        this.scheduleRender();
+      }
     });
   }
 
@@ -618,6 +645,10 @@ export class TuiApp {
       case '/sessions':
       case '/resume':
         this.activeModal = new SessionsModal(this);
+        return;
+
+      case '/agents':
+        this.activeModal = new AgentsModal(this);
         return;
 
       case '/save':
@@ -724,6 +755,7 @@ export class TuiApp {
       composer: this.composer,
       width: W,
       busy: Boolean(this.busyState),
+      queueCount: this.messageQueue.length,
       agentMode: this.state.agentMode,
     });
 

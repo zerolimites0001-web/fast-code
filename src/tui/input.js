@@ -4,6 +4,7 @@ import { padRightAnsi, truncateAnsi, visibleLength } from '../utils/format.js';
 export const SLASH_MENU = [
   { cmd: '/new', desc: 'Start a new blank session' },
   { cmd: '/sessions', desc: 'Browse, resume, rename (Ctrl+R) or delete (Ctrl+D) chats' },
+  { cmd: '/agents', desc: 'Inspect live subagent sessions and interrupt an agent' },
   { cmd: '/mode', desc: 'Switch Plan / Build mode (or press Tab)' },
   { cmd: '/mcp', desc: 'Manage MCP servers (Exa, Parallel, custom URL/token)' },
   { cmd: '/connect', desc: 'Open Connect Provider Wizard (Ctrl+K)' },
@@ -190,11 +191,11 @@ export function renderSlashPopup(composer, width) {
   return lines;
 }
 
-export function renderComposerBox({ composer, width, busy, agentMode }) {
+export function renderComposerBox({ composer, width, busy, agentMode, queueCount = 0 }) {
   const innerW = Math.max(16, width - 6);
   const raw = composer.text;
   const placeholder = busy
-    ? paint(c.muted, 'Agent is running... (press Esc or Ctrl+C to interrupt)')
+    ? paint(c.muted, `Agent is running${queueCount ? ` · ${queueCount} queued` : ''}... (Esc interrupt, Enter queues a message)`)
     : paint(c.muted, `Ask fast-code [${agentMode.toUpperCase()}], paste multi-line, Tab switch mode, or / commands...`);
 
   const lines = [];

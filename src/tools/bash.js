@@ -23,6 +23,7 @@ export function toolBash(args, cwd, { signal } = {}) {
     const child = spawn(command, {
       shell: true,
       cwd: execCwd,
+      detached: process.platform !== 'win32',
       env: process.env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -35,15 +36,26 @@ export function toolBash(args, cwd, { signal } = {}) {
 
     const timer = setTimeout(() => {
       killedByTimeout = true;
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 1500).unref();
+      terminate('SIGTERM');
+      setTimeout(() => terminate('SIGKILL'), 1500).unref();
     }, timeoutMs);
 
+    const terminate = (signalName) => {
+      try {
+        if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, signalName);
+        else child.kill(signalName);
+      } catch {
+        try { child.kill(signalName); } catch {}
+      }
+    };
     const onAbort = () => {
       killedByAbort = true;
-      child.kill('SIGTERM');
+      terminate('SIGTERM');
+      const forceTimer = setTimeout(() => terminate('SIGKILL'), 1000);
+      forceTimer.unref();
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
 
     const append = (current, chunk) => {
       if (current.length >= MAX_CAPTURE_CHARS) {

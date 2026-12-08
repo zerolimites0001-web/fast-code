@@ -4,6 +4,8 @@ import { listAllProviders, resolveApiKey, resolveProvider } from '../config/prov
 import { CONFIG_PATH, saveConfig } from '../config/store.js';
 import { c, COMPACT_ICON, formatPrice, formatTokens, paint, Spinner } from '../ui/ansi.js';
 import { compactConversation, runAgentTurn } from '../agent/loop.js';
+import { ensureModelsDevCatalog } from '../providers/metadata.js';
+import { listModelsDevProviders } from '../providers/models-dev-providers.js';
 
 const SLASH_COMMANDS = [
   '/help',
@@ -219,11 +221,15 @@ async function handleSlashCommand(line, state, askLine) {
 
 async function switchProvider(arg, state, askLine) {
   const providers = listAllProviders(state.config);
+  const catalog = await ensureModelsDevCatalog(false);
+  const existingIds = new Set(providers.map((provider) => provider.id));
+  const discovered = listModelsDevProviders(catalog).filter((provider) => !existingIds.has(provider.id));
+  const allProviders = [...providers, ...discovered];
   let targetId = arg;
 
   if (!targetId) {
     console.log(paint(c.bold + c.cyan, '\nAvailable providers:'));
-    providers.forEach((p, idx) => {
+    allProviders.forEach((p, idx) => {
       const hasKey = !p.requiresKey || Boolean(resolveApiKey(p, state.config));
       const badge = hasKey ? paint(c.green, '● ready') : paint(c.gray, '○ no key');
       const active = p.id === state.provider.id ? paint(c.brightCyan, ' (active)') : '';
@@ -232,9 +238,28 @@ async function switchProvider(arg, state, askLine) {
     const choice = (await askLine(paint(c.cyan, 'Select provider # or id (blank to cancel): '))).trim();
     if (!choice) return;
     const num = Number(choice);
-    targetId = !Number.isNaN(num) && providers[num - 1] ? providers[num - 1].id : choice;
+    targetId = !Number.isNaN(num) && allProviders[num - 1] ? allProviders[num - 1].id : choice;
   }
 
+  const discoveredProvider = discovered.find((provider) => provider.id === targetId);
+  if (discoveredProvider) {
+    const baseUrl = discoveredProvider.baseUrl || (await askLine(`API base URL for ${discoveredProvider.label}: `)).trim();
+    if (!baseUrl) {
+      console.log(paint(c.yellow, 'Provider was not added because an API base URL is required.'));
+      return;
+    }
+    state.config.customProviders[targetId] = {
+      label: discoveredProvider.label,
+      protocol: discoveredProvider.protocol,
+      baseUrl,
+      defaultModel: discoveredProvider.defaultModel,
+      modelsEndpoint: discoveredProvider.modelsEndpoint,
+      envKeys: discoveredProvider.envKeys,
+      requiresKey: discoveredProvider.requiresKey,
+      notes: discoveredProvider.notes,
+      source: 'models.dev',
+    };
+  }
   const next = resolveProvider(targetId, state.config);
   if (!next) {
     console.log(paint(c.red, `Provider "${targetId}" not found. Use /custom to add one.`));
