@@ -80,7 +80,16 @@ async function streamOpenAIRequest(opts, retryAttempt) {
 
   for (const m of messages) {
     if (m.role === 'user') {
-      apiMessages.push({ role: 'user', content: m.content });
+      const content = Array.isArray(m.attachments) && m.attachments.length
+        ? [
+            { type: 'text', text: String(m.content || '') },
+            ...m.attachments.map((att) => ({
+              type: 'image_url',
+              image_url: { url: `data:${att.mimeType};base64,${att.data}` },
+            })),
+          ]
+        : m.content;
+      apiMessages.push({ role: 'user', content });
     } else if (m.role === 'assistant') {
       const msg = { role: 'assistant', content: m.content || null };
       if (m.thinking && (provider.id === 'deepseek' || /reasoner/i.test(model))) {

@@ -4,17 +4,15 @@ import { listAllProviders, resolveApiKey, resolveProvider } from '../providers/r
 import { getModelMetadata } from '../providers/metadata.js';
 import { BackgroundJobManager } from '../tools/jobs.js';
 import { applyWorkPlanAction, formatWorkPlanForPrompt } from './work-plan.js';
+import { managePermanentMemory } from './memory-store.js';
 import { createSessionRecord, saveSession } from '../storage/sessions.js';
 import { authorizeTool, executeTool, getActiveToolDefinitions, isToolAllowedInMode } from '../tools/index.js';
 import { formatTokens } from '../utils/format.js';
 import { buildSystemPrompt, refreshProjectContext } from './memory.js';
 import { getActiveThinking } from '../providers/thinking.js';
 
-const MAX_AGENT_STEPS = 25;
-const MAX_LONG_RUN_STEPS = 2000;
-const MAX_LONG_RUN_MS = 6 * 60 * 60 * 1000;
+const MAX_LONG_RUN_MS = 12 * 60 * 60 * 1000;
 const AUTO_COMPACT_RATIO = 0.72;
-const MAX_SUBAGENT_STEPS = 10;
 
 export function repairInterruptedToolCalls(messages = []) {
   for (let index = 0; index < messages.length; index++) {
@@ -184,13 +182,13 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
 
   const update = () => hooks.onSubagentUpdate?.(record);
   let finalText = '';
+  let step = 0;
   try {
     record.status = 'running';
     update();
-    for (let step = 0; step < MAX_SUBAGENT_STEPS; step++) {
-      if (signal?.aborted) break;
-      record.step = step + 1;
-      record.statusText = step === 0 ? 'Thinking' : 'Continuing';
+    while (!signal?.aborted) {
+      record.step = ++step;
+      record.statusText = step === 1 ? 'Thinking' : 'Continuing';
       update();
       const res = await streamChat({
         provider,
@@ -300,11 +298,25 @@ export async function runAgentTurn(state, userText, hooks = {}) {
   state.backgroundJobs ||= new BackgroundJobManager();
   state.workPlan ||= state.session.workPlan || null;
   state.runStartedAt = Date.now();
+  state.goalTimeLimitReached = false;
+  let goalDeadlineTimer = null;
+  const scheduleGoalDeadline = () => {
+    if (goalDeadlineTimer || state.workPlan?.status !== 'active') return;
+    const remainingMs = Math.max(0, MAX_LONG_RUN_MS - (Date.now() - state.runStartedAt));
+    goalDeadlineTimer = setTimeout(() => {
+      if (state.workPlan?.status !== 'active') return;
+      state.goalTimeLimitReached = true;
+      hooks.onNotice?.('warn', 'Goal run reached its 12-hour safety window. Progress is checkpointed; use /goal resume to authorize continuation.');
+      abortCtrl.abort(new Error('Goal run reached its 12-hour safety window.'));
+    }, remainingMs);
+    goalDeadlineTimer.unref?.();
+  };
   if (state.workPlan?.status === 'active') {
+    scheduleGoalDeadline();
     state.workPlan.runCount = (state.workPlan.runCount || 0) + 1;
     state.workPlan.lastRunStartedAt = state.runStartedAt;
   }
-  state.messages.push({ role: 'user', content: userText });
+  state.messages.push({ role: 'user', content: userText, ...(hooks.attachments?.length ? { attachments: hooks.attachments } : {}) });
   drainSubagentInbox(state);
   state.session.messages = state.messages;
   state.session.providerId = state.provider.id;
@@ -316,19 +328,15 @@ export async function runAgentTurn(state, userText, hooks = {}) {
   await refreshProjectContext(state).catch(() => {});
   let lastErrorCallSig = '';
   let repeatErrCount = 0;
+  let step = 0;
 
-  let stepsExecuted = 0;
-  const getStepLimit = () => state.workPlan?.status === 'active'
-    ? Math.max(25, Math.min(10_000, Number(state.config.longRunMaxSteps) || MAX_LONG_RUN_STEPS))
-    : MAX_AGENT_STEPS;
   try {
-    for (let step = 0; step < getStepLimit(); step++) {
-      stepsExecuted = step + 1;
-      if (abortCtrl.signal.aborted) break;
+    while (!abortCtrl.signal.aborted) {
       if (state.workPlan?.status === 'active' && Date.now() - state.runStartedAt >= MAX_LONG_RUN_MS) {
-        hooks.onNotice?.('warn', 'Long-run safety window reached (6 hours). Progress is checkpointed; send “continue” to resume the active work plan.');
+        hooks.onNotice?.('warn', 'Goal run reached its 12-hour safety window. Progress is checkpointed; use /goal resume to continue.');
         break;
       }
+      step++;
       drainSubagentInbox(state);
 
       const contextLimit = Number(state.meta?.contextLength) || 128_000;
@@ -362,7 +370,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
       const providerOptions = listAllProviders(state.config).map((provider) => `${provider.id} (${provider.label})`).join(', ');
       systemPrompt += `\n\nSubagent orchestration: available provider IDs are ${providerOptions}. Use configure_subagents to set a session default or one-batch temporary provider/model; spawn_agents task fields provider_id/model are per-task overrides. Spawned agents have separate message histories. Background commands return job IDs; use wait_command/command_status/stop_command. Use wait_agents to pause; notify_parent with urgent=true interrupts this response and wakes you with the message.`;
       if (state.subagentProfile) systemPrompt += `\nCurrent subagent default: ${state.subagentProfile.providerId} / ${state.subagentProfile.model}.`;
-      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria.';
+      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria.\n\nPermanent memory: MEMORY.md is the structured, cross-session repository memory. When you discover verified, durable architecture, commands, conventions, decisions, explicit user preferences, or recurring pitfalls that will help future tasks, autonomously use manage_memory to add or update a concise note under the matching topic. Read and deduplicate before adding; correct stale notes and remove obsolete ones. Never save secrets, credentials, private data, or temporary task chatter. Keep this memory small and factual.';
       if (state.workPlan && ['active', 'paused', 'blocked'].includes(state.workPlan.status)) systemPrompt += `\n\n${formatWorkPlanForPrompt(state.workPlan)}`;
 
       const activeThinking = getActiveThinking(state.config, state.provider, state.model, state.meta);
@@ -573,9 +581,16 @@ export async function runAgentTurn(state, userText, hooks = {}) {
             const outputs = await Promise.all(records.map((record) => record.promise));
             return { output: outputs.join('\n\n'), isError: false };
           },
+          manageMemory: async (args = {}) => {
+            const result = await managePermanentMemory(state.cwd, args);
+            if (!result.isError && args.action !== 'read') await refreshProjectContext(state).catch(() => {});
+            hooks.onMemoryUpdate?.(args.action, result);
+            return result;
+          },
           manageWork: async (args = {}) => {
             const result = applyWorkPlanAction(state.workPlan, args);
             if (result.plan) state.workPlan = result.plan;
+            scheduleGoalDeadline();
             state.session.workPlan = state.workPlan || null;
             hooks.onWorkPlanUpdate?.(state.workPlan, args.action);
             hooks.onStatus?.(state.workPlan?.status === 'active' ? 'Long-running mission' : `Work plan ${state.workPlan?.status || 'not started'}`, state.workPlan ? `${state.workPlan.tasks.filter((task) => task.status === 'completed').length}/${state.workPlan.tasks.length} tasks verified` : '');
@@ -663,11 +678,11 @@ export async function runAgentTurn(state, userText, hooks = {}) {
       }
       if (stopAfterToolBatch) break;
     }
-    if (state.workPlan?.status === 'active' && (stepsExecuted >= getStepLimit() || Date.now() - state.runStartedAt >= MAX_LONG_RUN_MS)) {
+    if (state.workPlan?.status === 'active' && Date.now() - state.runStartedAt >= MAX_LONG_RUN_MS) {
       const remaining = state.workPlan.tasks.filter((task) => task.status !== 'completed').map((task) => `${task.id}: ${task.title}`);
       const checkpoint = {
         at: Date.now(),
-        summary: `Automatically checkpointed at the ${stepsExecuted >= getStepLimit() ? 'long-run step limit' : 'six-hour safety window'}; work plan remains active.`,
+        summary: 'Automatically checkpointed at the 12-hour safety window; work plan remains active and can be continued by the user.',
         currentTaskId: '',
         filesChanged: [],
         decisions: [],
@@ -683,12 +698,15 @@ export async function runAgentTurn(state, userText, hooks = {}) {
       hooks.onNotice?.('warn', `Long-run checkpoint saved. ${remaining.length} task(s) remain; send “continue” to resume.`);
     }
   } catch (err) {
-    if (err.name === 'AbortError' || abortCtrl.signal.aborted) {
+    if (state.goalTimeLimitReached) {
+      // The active goal is checkpointed below and can continue only after the user resumes it.
+    } else if (err.name === 'AbortError' || abortCtrl.signal.aborted) {
       hooks.onNotice?.('warn', 'Generation interrupted (Esc / Ctrl+C).');
     } else {
       hooks.onNotice?.('error', err.message);
     }
   } finally {
+    if (goalDeadlineTimer) clearTimeout(goalDeadlineTimer);
     state.abortController = null;
     hooks.onStatus?.(null, '');
     await persistAgentState(state);

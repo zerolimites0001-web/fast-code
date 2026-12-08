@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-const MEMORY_FILENAMES = ['AGENTS.md', 'CLAUDE.md', '.fast-code.md', '.fast-code/AGENTS.md'];
+const MEMORY_FILENAMES = ['AGENTS.md', 'CLAUDE.md', 'MEMORY.md', '.fast-code.md', '.fast-code/AGENTS.md'];
 const SYSTEM_FILENAMES = ['SYSTEM.md', '.fast-code/SYSTEM.md'];
 
 // Instruction files are never truncated: the whole file is sent to the model.

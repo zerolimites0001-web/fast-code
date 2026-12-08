@@ -51,7 +51,9 @@ Most agent CLIs drag in hundreds of megabytes of dependencies and take a second 
 | 🔌 | **MCP client** | Stdio and HTTP MCP servers, discovered automatically and exposed as tools; HTTP servers support OAuth 2.1 + PKCE login, and MCP image/screenshot results are forwarded to vision models. |
 | 🧭 | **models.dev providers** | The Connect wizard discovers supported provider endpoints and model defaults from the live models.dev catalog, with a manual refresh and search. |
 | 💾 | **Persistent sessions** | Auto-save, list, resume, and delete conversations per working directory. |
-| 🏁 | **Long-running goals** | Codex-inspired `/goal` objective runner backed by a durable task ledger, evidence-gated completion, milestone checkpoints, automatic context compaction, crash recovery, and a six-hour / 2,000-step run ceiling. |
+| 🏁 | **Long-running goals** | Codex-inspired `/goal` objective runner backed by a durable task ledger, evidence-gated completion, milestone checkpoints, automatic context compaction, crash recovery, unbounded cycles, and a 12-hour per-run safety window. |
+| 🧠 | **Permanent memory** | Structured repository `MEMORY.md` with topic-scoped read/add/replace/remove operations for durable, verified notes. |
+| 🖼️ | **Image prompts** | Attach one or more local images with `/attach image.png [another.jpg] -- prompt`, with provider-native vision payloads. |
 | 🧰 | **Background command jobs** | Run approved shell commands for up to six hours; inspect, wait, and stop them without blocking the agent. |
 | 🎯 | **Modes & permissions** | Plan/Build agent modes; `ask`, `auto-edit`, and `yolo` permission levels. |
 | 📝 | **Project memory** | `SYSTEM.md` becomes the operator system prompt; `AGENTS.md` / `CLAUDE.md` are layered as project memory. Everything is unlimited and reloaded on every turn. |
@@ -148,7 +150,9 @@ fc --base-url http://localhost:11434/v1 --model qwen2.5-coder:14b
 
 ### Long-running goals
 
-For substantial tasks, ask fast-code to break the goal into verifiable milestones and keep working until the plan is verified. It saves task state and checkpoints in the session, periodically compacts older conversation history, and resumes an active goal when you continue the session. `/goal <objective>` starts a durable plan; `/goal` inspects progress; `/goal pause`, `/goal resume`, and `/goal clear` control it. `/work start [goal]` and `/work [pause|resume|cancel]` are aliases. A run is bounded to six hours and 2,000 model/tool cycles by default (configurable up to 10,000) as a safety limit; if reached, the checkpoint is saved. Shell commands still follow the configured permission mode; background jobs default to five minutes and can be allowed up to six hours. An active run is bounded to six hours and 2,000 model/tool cycles as a safety limit; if the limit is reached, its checkpoint is saved. Shell commands still follow the configured permission mode; background jobs default to five minutes and can be allowed up to six hours.
+For substantial tasks, ask fast-code to break the goal into verifiable milestones and keep working until the plan is verified. It saves task state and checkpoints in the session and periodically compacts older conversation history. Agent and subagent model/tool loops have no cycle-count limit. A `/goal` run has a 12-hour safety window; at the end it saves a checkpoint and returns control so you can inspect progress, then explicitly authorize another run with `/goal resume`. `/goal <objective>` starts a durable plan; `/goal` inspects progress; `/goal pause`, `/goal resume`, and `/goal clear` control it. `/work start [goal]` and `/work [pause|resume|cancel]` are aliases. Shell commands still follow the configured permission mode; background jobs default to five minutes and can be allowed up to six hours.
+
+Use `/attach image.png [another.jpg] -- describe what you want` to include one or more local images in a prompt. `Tab` completes slash commands and filesystem paths; directories retain a trailing `/`. `MEMORY.md` is loaded as repository context. The agent can use `manage_memory` to read, add, replace, or remove concise, verified notes by topic; it avoids storing secrets.
 
 ---
 

@@ -1,5 +1,7 @@
 import { runAgentTurn, summarizeToolArgs } from '../core/agent.js';
 import { applyWorkPlanAction } from '../core/work-plan.js';
+import { toolReadImage } from '../tools/media.js';
+import { findPathCompletions } from './path-completion.js';
 import { refreshProjectContext } from '../core/memory.js';
 import { getModelMetadata } from '../providers/metadata.js';
 import { hasAnyConfiguredProvider, resolveApiKey, resolveProvider } from '../providers/registry.js';
@@ -13,7 +15,7 @@ import {
   renderWelcomeLines,
 } from './components.js';
 import { buildHelpModal, buildMetaModal } from './info-modal.js';
-import { ComposerState, renderComposerBox, renderSlashPopup } from './input.js';
+import { ComposerState, renderComposerBox, renderPathCompletionPopup, renderSlashPopup } from './input.js';
 import { parseKeySequence } from './keys.js';
 import { McpModal } from './mcp-modal.js';
 import { ModelsPickerModal } from './models-modal.js';
@@ -67,6 +69,32 @@ export function buildTranscriptFromMessages(messages) {
 
 export const TRANSCRIPT_CHUNK = 60; // messages per load window (fast resume on long chats)
 
+function splitCommandTokens(text) {
+  return String(text || '').match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+/g)?.map((token) => {
+    if ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))) {
+      return token.slice(1, -1).replace(/\\([\\"'])/g, '$1');
+    }
+    return token;
+  }) || [];
+}
+
+function parseImageAttachmentCommand(argument) {
+  const separator = argument.indexOf('--');
+  const pathText = separator >= 0 ? argument.slice(0, separator).trim() : argument;
+  const prompt = separator >= 0 ? argument.slice(separator + 2).trim() : '';
+  const tokens = splitCommandTokens(pathText);
+  const imagePattern = /\.(?:png|jpe?g|webp|gif|svg)$/i;
+  const paths = [];
+  let promptText = prompt;
+  if (separator >= 0) {
+    paths.push(...tokens);
+  } else {
+    while (tokens.length && imagePattern.test(tokens[0])) paths.push(tokens.shift());
+    promptText = tokens.join(' ').trim();
+  }
+  return { paths, prompt: promptText };
+}
+
 export class TuiApp {
   constructor(state, { startupMs, sessionCount = 0 } = {}) {
     this.state = state;
@@ -74,6 +102,7 @@ export class TuiApp {
     this.sessionCount = sessionCount;
     this.screen = new TuiScreen();
     this.composer = new ComposerState();
+    this.pathCompletion = null;
     this.loadedFrom = 0;
     this.lastMaxScroll = undefined;
     this.toolClickRows = new Map();
@@ -111,6 +140,21 @@ export class TuiApp {
     if (this.lastMaxScroll !== undefined && this.scrollOffset >= this.lastMaxScroll - 1) {
       if (this.loadOlderChunk()) this.scrollOffset += 1;
     }
+  }
+
+  applyPathCompletion() {
+    const completion = this.pathCompletion;
+    if (!completion?.matches.length) return;
+    const match = completion.matches[completion.index];
+    const quoted = completion.quoteChar;
+    const replacement = `${quoted}${match.value}${match.isDirectory ? '' : `${quoted} `}`;
+    const sourceText = completion.sourceText;
+    const suffix = sourceText.slice(completion.sourceCursor);
+    this.composer.text = `${sourceText.slice(0, completion.tokenStart)}${replacement}${suffix}`;
+    this.composer.cursor = completion.tokenStart + replacement.length;
+    completion.appliedText = this.composer.text;
+    completion.appliedCursor = this.composer.cursor;
+    this.scheduleRender();
   }
 
   async start() {
@@ -374,8 +418,30 @@ export class TuiApp {
         const picked = slashHits[Math.min(this.composer.slashIdx, slashHits.length - 1)];
         this.composer.text = picked.cmd + ' ';
         this.composer.cursor = this.composer.text.length;
+        this.pathCompletion = null;
         return;
       }
+    }
+
+    if (this.pathCompletion?.matches.length && this.pathCompletion.appliedText === this.composer.text && this.pathCompletion.appliedCursor === this.composer.cursor && ['up', 'down'].includes(ev.name)) {
+      const delta = ev.name === 'down' ? 1 : -1;
+      this.pathCompletion.index = (this.pathCompletion.index + delta + this.pathCompletion.matches.length) % this.pathCompletion.matches.length;
+      this.applyPathCompletion();
+      return;
+    }
+    if (ev.name === 'tab' && this.composer.text) {
+      const cached = this.pathCompletion;
+      if (cached?.matches.length && cached.appliedText === this.composer.text && cached.appliedCursor === this.composer.cursor) {
+        cached.index = (cached.index + 1) % cached.matches.length;
+        this.applyPathCompletion();
+        return;
+      }
+      const result = await findPathCompletions(this.composer.text, this.composer.cursor, this.state.cwd);
+      if (result.matches.length) {
+        this.pathCompletion = { ...result, index: 0, sourceText: this.composer.text, sourceCursor: this.composer.cursor };
+        this.applyPathCompletion();
+      }
+      return;
     }
 
     // Tab (when composer is empty) toggles Plan / Build mode
@@ -478,7 +544,7 @@ export class TuiApp {
     this.scheduleRender();
   }
 
-  async handleSubmittedInput(expandedText, displayText = expandedText, queuedView = null) {
+  async handleSubmittedInput(expandedText, displayText = expandedText, queuedView = null, attachments = []) {
     if (expandedText.startsWith('/')) {
       await this.handleSlashCommand(expandedText);
       return;
@@ -488,7 +554,7 @@ export class TuiApp {
       view.queued = true;
       if (!queuedView) this.transcript.push(view);
       const queuePosition = this.messageQueue.length + 1;
-      this.messageQueue.push({ expandedText, displayText, view });
+      this.messageQueue.push({ expandedText, displayText, view, attachments });
       this.pushNotice('info', `Message queued (#${queuePosition}); it will run after the current turn.`);
       this.scheduleRender();
       return;
@@ -504,6 +570,7 @@ export class TuiApp {
     let activeToolView = null;
 
     const turn = runAgentTurn(this.state, expandedText, {
+      attachments,
       onStatus: (label, detail) => {
         if (label) this.busyState = { label, detail, startedAt: Date.now() };
         this.scheduleRender();
@@ -606,7 +673,7 @@ export class TuiApp {
       const next = this.messageQueue.shift();
       if (next) {
         next.view.queued = false;
-        this.handleSubmittedInput(next.expandedText, next.displayText, next.view);
+        this.handleSubmittedInput(next.expandedText, next.displayText, next.view, next.attachments);
       } else {
         this.scheduleRender();
       }
@@ -668,6 +735,34 @@ export class TuiApp {
       case '/agents':
         this.activeModal = new AgentsModal(this);
         return;
+
+      case '/attach':
+      case '/image':
+      case '/img': {
+        const { paths, prompt } = parseImageAttachmentCommand(arg);
+        if (paths.length > 8) {
+          this.pushNotice('error', 'Please attach at most 8 images per prompt.');
+          return;
+        }
+        if (!paths.length || !prompt) {
+          this.pushNotice('info', 'Usage: /attach /path/image.png [/path/another.jpg] -- describe what to do with the image(s)');
+          return;
+        }
+        const attachments = [];
+        for (const imagePath of paths) {
+          try {
+            const image = await toolReadImage({ path: imagePath }, this.state.cwd);
+            if (!image.attachments?.length) throw new Error('This image format is not supported for direct image attachments. Use PNG, JPEG, WebP, or GIF.');
+            attachments.push(...image.attachments);
+          } catch (error) {
+            this.pushNotice('error', `Could not attach ${imagePath}: ${error.message}`);
+            return;
+          }
+        }
+        const display = `${prompt} · ${paths.join(', ')}`;
+        await this.handleSubmittedInput(prompt, display, null, attachments);
+        return;
+      }
 
       case '/save':
         if (arg) this.state.session.title = arg;
@@ -814,6 +909,9 @@ export class TuiApp {
       : [];
 
     const slashPopup = !this.activeModal && !this.pendingPermission ? renderSlashPopup(this.composer, W) : [];
+    const pathPopup = !this.activeModal && !this.pendingPermission && this.pathCompletion?.appliedText === this.composer.text && this.pathCompletion.appliedCursor === this.composer.cursor
+      ? renderPathCompletionPopup(this.pathCompletion.matches, this.pathCompletion.index, W)
+      : [];
 
     const { boxLines: composerLines, cursorRowOffset, cursorCol } = renderComposerBox({
       composer: this.composer,
@@ -823,7 +921,7 @@ export class TuiApp {
       agentMode: this.state.agentMode,
     });
 
-    const bottomDock = [...permissionLines, ...slashPopup, ...composerLines];
+    const bottomDock = [...permissionLines, ...slashPopup, ...pathPopup, ...composerLines];
     const bodyHeight = Math.max(4, H - headerLines.length - bottomDock.length);
 
     const hasKey = !this.state.provider.requiresKey || Boolean(resolveApiKey(this.state.provider, this.state.config));

@@ -134,6 +134,22 @@ export const BUILTIN_TOOLS = [
     },
   },
   {
+    name: 'manage_memory',
+    description: 'Read or maintain the repository’s permanent MEMORY.md. Use concise, verified, reusable facts only; choose a predefined topic, deduplicate notes, update stale facts, and never store secrets or temporary task chatter. This bounded tool can autonomously edit only the nearest repository MEMORY.md; it cannot choose an arbitrary path.',
+    readOnly: false,
+    noSubagent: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['read', 'add', 'replace', 'remove'], description: 'Read all permanent notes, add a note, replace an exact note, or remove an exact note' },
+        topic: { type: 'string', enum: ['project', 'architecture', 'commands', 'conventions', 'decisions', 'preferences', 'pitfalls', 'questions'], description: 'Structured MEMORY.md section for the note' },
+        entry: { type: 'string', description: 'Concise factual note to add or replacement text' },
+        old_entry: { type: 'string', description: 'Exact existing note text (without the leading dash) to replace or remove' },
+      },
+      required: ['action'],
+    },
+  },
+  {
     name: 'manage_work',
     description: 'Maintain a durable, resumable work plan for long-running multi-step tasks. Create a plan first, update tasks with evidence, save checkpoints at milestones, pause when blocked or waiting for user input, and only complete after all tasks are verified.',
     readOnly: true,
@@ -306,6 +322,8 @@ export function needsPermission(toolName, permissionMode, sessionAllowed) {
   if (permissionMode === 'strict') {
     return true;
   }
+  // The user explicitly enabled persistent memory; the tool can only edit bounded sections in MEMORY.md.
+  if (toolName === 'manage_memory') return false;
   // MCP tools & read-only tools are auto-approved in ask/auto-edit unless strict mode
   if (!def || def.readOnly) return false;
   if (permissionMode === 'auto-edit' && (toolName === 'write_file' || toolName === 'edit_file')) {
@@ -331,7 +349,7 @@ export async function authorizeTool(tc, permissionMode, sessionAllowed, askPermi
 }
 
 export async function executeTool(name, args, ctx) {
-  const { cwd, signal, state, mcpManager, runSubagents, waitSubagents, configureSubagents, manageWork, notifyParent, backgroundJobs, owner = 'main' } = ctx;
+  const { cwd, signal, state, mcpManager, runSubagents, waitSubagents, configureSubagents, manageWork, manageMemory, notifyParent, backgroundJobs, owner = 'main' } = ctx;
   try {
     switch (name) {
       case 'read_file':
@@ -370,6 +388,8 @@ export async function executeTool(name, args, ctx) {
       }
       case 'stop_command':
         return backgroundJobs ? backgroundJobs.stop(args.job_id, owner) : { output: 'Background command manager is unavailable.', isError: true };
+      case 'manage_memory':
+        return manageMemory ? await manageMemory(args) : { output: 'Permanent memory management is unavailable.', isError: true };
       case 'manage_work':
         return manageWork ? await manageWork(args) : { output: 'Durable work-plan management is unavailable.', isError: true };
       case 'configure_subagents':

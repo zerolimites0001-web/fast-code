@@ -6,8 +6,6 @@ import { c, formatTokens, paint, Spinner } from '../ui/ansi.js';
 import { StreamMarkdown } from '../ui/markdown.js';
 import { buildSystemPrompt } from './memory.js';
 
-const MAX_AGENT_STEPS = 25;
-
 export function createAgentState({ config, provider, model, meta, cwd, memoryFiles, gitInfo }) {
   return {
     config,
@@ -47,9 +45,9 @@ export async function runAgentTurn(state, userText, hooks = {}) {
   const onSigInt = () => abortCtrl.abort();
   process.once('SIGINT', onSigInt);
 
+  let turnNumber = 0;
   try {
-    for (let step = 0; step < MAX_AGENT_STEPS; step++) {
-      if (abortCtrl.signal.aborted) break;
+    while (!abortCtrl.signal.aborted) {
 
       const apiKey = resolveApiKey(state.provider, state.config);
       const systemPrompt = buildSystemPrompt({
@@ -60,7 +58,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         provider: state.provider,
       });
 
-      const spinner = new Spinner(step === 0 ? 'Thinking' : 'Continuing');
+      const spinner = new Spinner(turnNumber++ === 0 ? 'Thinking' : 'Continuing');
       spinner.start();
 
       let md = null;

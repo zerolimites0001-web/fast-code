@@ -69,6 +69,36 @@ test('OpenAI-compatible models receive MCP screenshots as image_url message part
   assert.equal(imageMessage.content[1].image_url.url, `data:image/png;base64,${png}`);
 });
 
+test('OpenAI-compatible models receive user-attached images as image_url parts', async () => {
+  const body = await captureRequest(() => streamOpenAI({
+    provider: { id: 'test', label: 'Test', protocol: 'openai', baseUrl: 'https://provider.invalid/v1', requiresKey: false },
+    apiKey: '', model: 'vision-model', systemPrompt: '', tools: [],
+    messages: [{ role: 'user', content: 'Describe this image.', attachments: [{ name: 'photo.png', mimeType: 'image/png', data: png }] }],
+  }), 'data: [DONE]\n\n');
+  assert.equal(body.messages[0].content[0].text, 'Describe this image.');
+  assert.equal(body.messages[0].content[1].image_url.url, `data:image/png;base64,${png}`);
+});
+
+test('Anthropic models receive user-attached images as base64 image blocks', async () => {
+  const body = await captureRequest(() => streamAnthropic({
+    provider: { id: 'anthropic', label: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://provider.invalid/v1', requiresKey: true },
+    apiKey: 'key', model: 'vision-model', systemPrompt: '', tools: [],
+    messages: [{ role: 'user', content: 'Describe this image.', attachments: [{ name: 'photo.png', mimeType: 'image/png', data: png }] }],
+  }), 'event: message_stop\ndata: {"type":"message_stop"}\n\n');
+  assert.equal(body.messages[0].content[0].text, 'Describe this image.');
+  assert.equal(body.messages[0].content[1].source.data, png);
+});
+
+test('Gemini models receive user-attached images as inlineData parts', async () => {
+  const body = await captureRequest(() => streamGoogle({
+    provider: { id: 'google', label: 'Google Gemini', protocol: 'google', baseUrl: 'https://provider.invalid/v1beta', requiresKey: true },
+    apiKey: 'key', model: 'vision-model', systemPrompt: '', tools: [],
+    messages: [{ role: 'user', content: 'Describe this image.', attachments: [{ name: 'photo.png', mimeType: 'image/png', data: png }] }],
+  }), 'data: {}\n\n');
+  assert.equal(body.contents[0].parts[0].text, 'Describe this image.');
+  assert.equal(body.contents[0].parts[1].inlineData.data, png);
+});
+
 test('Anthropic models receive MCP screenshots as base64 image blocks', async () => {
   const body = await captureRequest(() => streamAnthropic({
     provider: { id: 'anthropic', label: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://provider.invalid/v1', requiresKey: true },
