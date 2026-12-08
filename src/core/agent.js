@@ -3,6 +3,7 @@ import { streamChat } from '../providers/index.js';
 import { listAllProviders, resolveApiKey, resolveProvider } from '../providers/registry.js';
 import { getModelMetadata } from '../providers/metadata.js';
 import { BackgroundJobManager } from '../tools/jobs.js';
+import { applyWorkPlanAction, formatWorkPlanForPrompt } from './work-plan.js';
 import { createSessionRecord, saveSession } from '../storage/sessions.js';
 import { authorizeTool, executeTool, getActiveToolDefinitions, isToolAllowedInMode } from '../tools/index.js';
 import { formatTokens } from '../utils/format.js';
@@ -10,7 +11,34 @@ import { buildSystemPrompt, refreshProjectContext } from './memory.js';
 import { getActiveThinking } from '../providers/thinking.js';
 
 const MAX_AGENT_STEPS = 25;
+const MAX_LONG_RUN_STEPS = 2000;
+const MAX_LONG_RUN_MS = 6 * 60 * 60 * 1000;
+const AUTO_COMPACT_RATIO = 0.72;
 const MAX_SUBAGENT_STEPS = 10;
+
+export function repairInterruptedToolCalls(messages = []) {
+  for (let index = 0; index < messages.length; index++) {
+    const assistant = messages[index];
+    if (assistant.role !== 'assistant' || !assistant.toolCalls?.length) continue;
+    let next = index + 1;
+    const completedIds = new Set();
+    while (next < messages.length && messages[next].role === 'tool') {
+      if (messages[next].toolCallId) completedIds.add(messages[next].toolCallId);
+      next++;
+    }
+    const interrupted = assistant.toolCalls.filter((toolCall) => !completedIds.has(toolCall.id));
+    if (!interrupted.length) continue;
+    messages.splice(next, 0, ...interrupted.map((toolCall) => ({
+      role: 'tool',
+      toolCallId: toolCall.id,
+      toolName: toolCall.name,
+      content: 'This tool call was interrupted before its result was saved. A side effect may have occurred; inspect the current workspace/job status before retrying it.',
+      isError: true,
+    })));
+    index = next + interrupted.length - 1;
+  }
+  return messages;
+}
 
 function authorizeWithQueue(state, tc, hooks, summary) {
   const run = () => authorizeTool(tc, state.config.permissionMode, state.sessionAllowed, hooks.askPermission, summary);
@@ -42,7 +70,8 @@ export function createAgentState({
   session = null,
 }) {
   const sess = session || createSessionRecord({ cwd, providerId: provider.id, model });
-  const msgs = sess.messages || [];
+  const msgs = repairInterruptedToolCalls(sess.messages || []);
+  sess.messages = msgs;
   const usage = sess.usage || { inputTokens: 0, outputTokens: 0, contextTokens: 0, costUsd: 0, turns: 0 };
   if (!usage.contextTokens && msgs.length) {
     usage.contextTokens = estimateMessagesTokens(msgs);
@@ -66,6 +95,7 @@ export function createAgentState({
     activeRequestController: null,
     subagents: [],
     subagentProfile: sess.subagentProfile || null,
+    workPlan: sess.workPlan || null,
     nextSubagentProfile: null,
     subagentInbox: [],
     inboxWaiters: new Set(),
@@ -254,17 +284,32 @@ function drainSubagentInbox(state) {
   return true;
 }
 
+async function persistAgentState(state) {
+  state.session.messages = state.messages;
+  state.session.usage = state.usage;
+  state.session.subagentProfile = state.subagentProfile || null;
+  state.session.workPlan = state.workPlan || null;
+  await saveSession(state.session).catch(() => {});
+}
+
 export async function runAgentTurn(state, userText, hooks = {}) {
   const abortCtrl = new AbortController();
   state.abortController = abortCtrl;
   state.subagentInbox ||= [];
   state.inboxWaiters ||= new Set();
   state.backgroundJobs ||= new BackgroundJobManager();
+  state.workPlan ||= state.session.workPlan || null;
+  state.runStartedAt = Date.now();
+  if (state.workPlan?.status === 'active') {
+    state.workPlan.runCount = (state.workPlan.runCount || 0) + 1;
+    state.workPlan.lastRunStartedAt = state.runStartedAt;
+  }
   state.messages.push({ role: 'user', content: userText });
   drainSubagentInbox(state);
   state.session.messages = state.messages;
   state.session.providerId = state.provider.id;
   state.session.model = state.model;
+  await persistAgentState(state);
 
   // Pick up SYSTEM.md / AGENTS.md edits without restarting the TUI. The abort
   // controller is already published so Esc works even during this refresh.
@@ -272,10 +317,30 @@ export async function runAgentTurn(state, userText, hooks = {}) {
   let lastErrorCallSig = '';
   let repeatErrCount = 0;
 
+  let stepsExecuted = 0;
+  const getStepLimit = () => state.workPlan?.status === 'active'
+    ? Math.max(25, Math.min(10_000, Number(state.config.longRunMaxSteps) || MAX_LONG_RUN_STEPS))
+    : MAX_AGENT_STEPS;
   try {
-    for (let step = 0; step < MAX_AGENT_STEPS; step++) {
+    for (let step = 0; step < getStepLimit(); step++) {
+      stepsExecuted = step + 1;
       if (abortCtrl.signal.aborted) break;
+      if (state.workPlan?.status === 'active' && Date.now() - state.runStartedAt >= MAX_LONG_RUN_MS) {
+        hooks.onNotice?.('warn', 'Long-run safety window reached (6 hours). Progress is checkpointed; send “continue” to resume the active work plan.');
+        break;
+      }
       drainSubagentInbox(state);
+
+      const contextLimit = Number(state.meta?.contextLength) || 128_000;
+      if (state.messages.length >= 8 && estimateMessagesTokens(state.messages) >= contextLimit * AUTO_COMPACT_RATIO) {
+        try {
+          const compacted = await compactConversation(state);
+          if (compacted.compacted) hooks.onNotice?.('info', `Automatically compacted conversation context (${compacted.beforeCount} → ${compacted.afterCount} messages); durable work-plan progress was retained.`);
+          else hooks.onNotice?.('warn', `Automatic context compaction was skipped: ${compacted.reason}`);
+        } catch (error) {
+          hooks.onNotice?.('warn', `Automatic compaction failed; continuing with current context: ${error.message || error}`);
+        }
+      }
 
       const apiKey = resolveApiKey(state.provider, state.config);
       const mcpTools = state.mcpManager ? state.mcpManager.getToolDefinitions() : [];
@@ -297,6 +362,8 @@ export async function runAgentTurn(state, userText, hooks = {}) {
       const providerOptions = listAllProviders(state.config).map((provider) => `${provider.id} (${provider.label})`).join(', ');
       systemPrompt += `\n\nSubagent orchestration: available provider IDs are ${providerOptions}. Use configure_subagents to set a session default or one-batch temporary provider/model; spawn_agents task fields provider_id/model are per-task overrides. Spawned agents have separate message histories. Background commands return job IDs; use wait_command/command_status/stop_command. Use wait_agents to pause; notify_parent with urgent=true interrupts this response and wakes you with the message.`;
       if (state.subagentProfile) systemPrompt += `\nCurrent subagent default: ${state.subagentProfile.providerId} / ${state.subagentProfile.model}.`;
+      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria.';
+      if (state.workPlan && ['active', 'paused', 'blocked'].includes(state.workPlan.status)) systemPrompt += `\n\n${formatWorkPlanForPrompt(state.workPlan)}`;
 
       const activeThinking = getActiveThinking(state.config, state.provider, state.model, state.meta);
 
@@ -379,10 +446,20 @@ export async function runAgentTurn(state, userText, hooks = {}) {
       if (result._anthropicBlocks) assistantMsg._anthropicBlocks = result._anthropicBlocks;
       state.messages.push(assistantMsg);
 
+      await persistAgentState(state);
+
       if (!result.toolCalls || result.toolCalls.length === 0) {
+        if (state.workPlan?.status === 'active') {
+          const completed = state.workPlan.tasks.filter((task) => task.status === 'completed').length;
+          hooks.onStatus?.('Mission active', `${completed}/${state.workPlan.tasks.length} tasks verified`);
+          state.messages.push({ role: 'user', content: `The work plan is still active (${completed}/${state.workPlan.tasks.length} tasks verified). Your last response did not complete the requested mission. Continue with the next unfinished task, use tools, save checkpoints, and only return a final answer after every task has verification evidence. If genuinely blocked or awaiting the user, use manage_work action=pause and explain why.` });
+          await persistAgentState(state);
+          continue;
+        }
         break;
       }
 
+      let stopAfterToolBatch = false;
       for (const tc of result.toolCalls) {
         if (abortCtrl.signal.aborted) break;
 
@@ -496,6 +573,14 @@ export async function runAgentTurn(state, userText, hooks = {}) {
             const outputs = await Promise.all(records.map((record) => record.promise));
             return { output: outputs.join('\n\n'), isError: false };
           },
+          manageWork: async (args = {}) => {
+            const result = applyWorkPlanAction(state.workPlan, args);
+            if (result.plan) state.workPlan = result.plan;
+            state.session.workPlan = state.workPlan || null;
+            hooks.onWorkPlanUpdate?.(state.workPlan, args.action);
+            hooks.onStatus?.(state.workPlan?.status === 'active' ? 'Long-running mission' : `Work plan ${state.workPlan?.status || 'not started'}`, state.workPlan ? `${state.workPlan.tasks.filter((task) => task.status === 'completed').length}/${state.workPlan.tasks.length} tasks verified` : '');
+            return { output: result.output, isError: result.isError };
+          },
           configureSubagents: async (args = {}) => {
             const scope = args.scope || 'session';
             if (scope === 'clear') {
@@ -570,7 +655,32 @@ export async function runAgentTurn(state, userText, hooks = {}) {
           ...(res.diffLines ? { diffLines: res.diffLines } : {}),
           ...(res.attachments ? { attachments: res.attachments } : {}),
         });
+        await persistAgentState(state);
+        if (['paused', 'cancelled'].includes(state.workPlan?.status)) {
+          stopAfterToolBatch = true;
+          break;
+        }
       }
+      if (stopAfterToolBatch) break;
+    }
+    if (state.workPlan?.status === 'active' && (stepsExecuted >= getStepLimit() || Date.now() - state.runStartedAt >= MAX_LONG_RUN_MS)) {
+      const remaining = state.workPlan.tasks.filter((task) => task.status !== 'completed').map((task) => `${task.id}: ${task.title}`);
+      const checkpoint = {
+        at: Date.now(),
+        summary: `Automatically checkpointed at the ${stepsExecuted >= getStepLimit() ? 'long-run step limit' : 'six-hour safety window'}; work plan remains active.`,
+        currentTaskId: '',
+        filesChanged: [],
+        decisions: [],
+        testsRun: [],
+        nextSteps: remaining,
+        blockers: [],
+      };
+      state.workPlan.checkpoints ||= [];
+      state.workPlan.checkpoints.push(checkpoint);
+      state.workPlan.checkpoints = state.workPlan.checkpoints.slice(-30);
+      state.workPlan.latestCheckpoint = checkpoint;
+      state.workPlan.updatedAt = checkpoint.at;
+      hooks.onNotice?.('warn', `Long-run checkpoint saved. ${remaining.length} task(s) remain; send “continue” to resume.`);
     }
   } catch (err) {
     if (err.name === 'AbortError' || abortCtrl.signal.aborted) {
@@ -581,23 +691,26 @@ export async function runAgentTurn(state, userText, hooks = {}) {
   } finally {
     state.abortController = null;
     hooks.onStatus?.(null, '');
-    state.session.usage = state.usage;
-    state.session.messages = state.messages;
-    state.session.subagentProfile = state.subagentProfile || null;
-    await saveSession(state.session).catch(() => {});
+    await persistAgentState(state);
+    state.runStartedAt = null;
   }
 }
 
 export async function compactConversation(state) {
-  if (state.messages.length < 4) {
-    return { compacted: false, reason: 'Conversation too short to compact (need >= 4 messages).' };
+  if (state.messages.length < 8) {
+    return { compacted: false, reason: 'Conversation is too short to compact safely (need >= 8 messages).' };
   }
   const apiKey = resolveApiKey(state.provider, state.config);
-  const keepTail = 2;
-  const toSummarize = state.messages.slice(0, -keepTail);
-  const tail = state.messages.slice(-keepTail);
+  const lastToolCall = state.messages.findLastIndex((message) => message.role === 'assistant' && message.toolCalls?.length);
+  const keepFrom = lastToolCall >= 2 ? lastToolCall : Math.max(2, state.messages.length - 8);
+  const toSummarize = state.messages.slice(0, keepFrom);
+  const tail = state.messages.slice(keepFrom);
+  if (!toSummarize.length) return { compacted: false, reason: 'No earlier complete conversation segment can be compacted safely.' };
+  const transcriptMessages = toSummarize.length > 260
+    ? [...toSummarize.slice(0, 2), { role: 'user', content: `[${toSummarize.length - 258} intermediate messages omitted; preserve earlier compacted summary and authoritative work plan.]` }, ...toSummarize.slice(-256)]
+    : toSummarize;
 
-  const transcript = toSummarize
+  const transcript = transcriptMessages
     .map((m) => {
       if (m.role === 'tool') return `[TOOL ${m.toolName}]: ${String(m.content).slice(0, 500)}`;
       const tcs = m.toolCalls?.length ? ` [calls: ${m.toolCalls.map((t) => t.name).join(', ')}]` : '';
@@ -610,7 +723,7 @@ export async function compactConversation(state) {
     apiKey,
     model: state.model,
     systemPrompt:
-      'Summarize this coding session concisely: preserve user goals, modified files, key decisions, errors, and next steps.',
+      `Summarize this coding session concisely and factually. Preserve the original user goal, constraints, modified files, decisions, errors, exact verification results, blockers, and next steps. Do not claim work or tests that are not present in the transcript.\n\n${state.workPlan ? `Authoritative durable work plan (retain task IDs/status/evidence/checkpoint exactly):\n${formatWorkPlanForPrompt(state.workPlan)}` : ''}`,
     messages: [{ role: 'user', content: `Compact this session transcript:\n\n${transcript}` }],
     tools: [],
     temperature: 0.1,
@@ -624,7 +737,7 @@ export async function compactConversation(state) {
     ...tail,
   ];
   state.session.messages = state.messages;
-  await saveSession(state.session).catch(() => {});
+  await persistAgentState(state);
   return {
     compacted: true,
     beforeCount,

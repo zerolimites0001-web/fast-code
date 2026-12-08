@@ -1,4 +1,5 @@
 import { runAgentTurn, summarizeToolArgs } from '../core/agent.js';
+import { applyWorkPlanAction } from '../core/work-plan.js';
 import { refreshProjectContext } from '../core/memory.js';
 import { getModelMetadata } from '../providers/metadata.js';
 import { hasAnyConfiguredProvider, resolveApiKey, resolveProvider } from '../providers/registry.js';
@@ -211,6 +212,9 @@ export class TuiApp {
     });
     this.state.messages = [];
     this.state.usage = this.state.session.usage;
+    this.state.workPlan = null;
+    this.state.subagentProfile = null;
+    this.state.nextSubagentProfile = null;
     this.transcript = [];
     this.loadedFrom = 0;
     this.scrollOffset = 0;
@@ -223,6 +227,9 @@ export class TuiApp {
     this.state.session = session;
     this.state.messages = session.messages || [];
     this.state.usage = session.usage || { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 };
+    this.state.workPlan = session.workPlan || null;
+    this.state.subagentProfile = session.subagentProfile || null;
+    this.state.nextSubagentProfile = null;
     if (session.providerId && resolveProvider(session.providerId, this.state.config)) {
       this.state.provider = resolveProvider(session.providerId, this.state.config);
       this.state.model = session.model || this.state.provider.defaultModel;
@@ -561,6 +568,13 @@ export class TuiApp {
         this.pushNotice(item.urgent ? 'warn' : 'info', `Message from ${item.from}: ${item.message}`);
         this.scheduleRender();
       },
+      onWorkPlanUpdate: (plan, action) => {
+        if (plan && ['create', 'pause', 'resume', 'complete', 'cancel', 'checkpoint'].includes(action)) {
+          const done = plan.tasks.filter((task) => task.status === 'completed').length;
+          this.pushNotice(action === 'complete' ? 'ok' : action === 'pause' || action === 'cancel' ? 'warn' : 'info', `Work plan ${action}: ${done}/${plan.tasks.length} tasks verified.`);
+        }
+        this.scheduleRender();
+      },
       onToolDone: (tv, res) => {
         if (tv) {
           tv.status = res.isError ? 'error' : 'ok';
@@ -660,6 +674,52 @@ export class TuiApp {
         await saveSession(this.state.session);
         this.pushNotice('ok', `Saved session "${this.state.session.title}" (${this.state.session.id})`);
         return;
+
+      case '/goal':
+      case '/work': {
+        let action = arg.toLowerCase();
+        const isGoalCommand = cmd === '/goal';
+        if (action === 'clear') action = 'cancel';
+        const directGoal = isGoalCommand && action && !['status', 'pause', 'resume', 'cancel', 'clear', 'start'].includes(action) && !action.startsWith('start ');
+        if (directGoal || action === 'start' || action.startsWith('start ')) {
+          if (this.state.workPlan && ['active', 'paused', 'blocked'].includes(this.state.workPlan.status)) {
+            this.pushNotice('warn', `A work plan is already ${this.state.workPlan.status}. Use /work resume or /work cancel first.`);
+            return;
+          }
+          const explicitGoal = directGoal ? arg : arg.slice('start'.length).trim();
+          const previousGoal = [...this.state.messages].reverse().find((message) => message.role === 'user' && message.content && !String(message.content).startsWith('[Compacted') && !String(message.content).startsWith('The work plan is still active') && !String(message.content).startsWith('Subagent update(s)'))?.content;
+          const goal = explicitGoal || previousGoal;
+          if (!goal) {
+            this.pushNotice('info', 'Usage: /work start [goal]. If omitted, I will use the latest user request in this session.');
+            return;
+          }
+          this.handleSubmittedInput(`Start a durable long-running work plan for this goal: ${goal}\nFirst call manage_work action=create with a concise goal and independently verifiable task list, then execute the tasks in order. Save checkpoints at meaningful milestones and continue until all tasks have evidence-backed verification.`, `Start work plan: ${String(goal).slice(0, 120)}`);
+          return;
+        }
+        if (!this.state.workPlan) {
+          this.pushNotice('info', 'No durable work plan in this session. Ask for a substantial multi-step goal; fast-code will create one with checkpoints.');
+          return;
+        }
+        if (action === 'pause' || action === 'cancel' || action === 'resume') {
+          const result = applyWorkPlanAction(this.state.workPlan, { action, reason: action === 'pause' ? 'Paused by the user via /work pause.' : action === 'cancel' ? 'Cancelled by the user via /work cancel.' : '' });
+          if (result.isError) {
+            this.pushNotice('warn', result.output);
+            return;
+          }
+          this.state.workPlan = result.plan;
+          this.state.session.workPlan = result.plan;
+          if (action !== 'resume') this.state.abortController?.abort(new Error(`Work plan ${action}d by user`));
+          await saveSession(this.state.session);
+          this.pushNotice(action === 'resume' ? 'ok' : 'warn', result.output);
+          if (action === 'resume') this.handleSubmittedInput('Continue the active durable work plan from its latest checkpoint. Verify the task ledger and proceed with the next unfinished task.');
+          return;
+        }
+        const plan = this.state.workPlan;
+        const completed = plan.tasks.filter((task) => task.status === 'completed').length;
+        const current = plan.tasks.find((task) => task.status === 'in_progress');
+        this.pushNotice(plan.status === 'active' ? 'info' : 'ok', `Work plan ${plan.status}: ${completed}/${plan.tasks.length} tasks verified · ${current ? `current: ${current.title}` : 'no task in progress'}${plan.latestCheckpoint?.summary ? ` · checkpoint: ${plan.latestCheckpoint.summary}` : ''}. Usage: /work [pause|resume|cancel]`);
+        return;
+      }
 
       case '/meta':
         this.activeModal = buildMetaModal(this.state);

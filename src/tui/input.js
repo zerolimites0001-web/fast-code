@@ -5,6 +5,8 @@ export const SLASH_MENU = [
   { cmd: '/new', desc: 'Start a new blank session' },
   { cmd: '/sessions', desc: 'Browse, resume, rename (Ctrl+R) or delete (Ctrl+D) chats' },
   { cmd: '/agents', desc: 'Inspect live subagent sessions and interrupt an agent' },
+  { cmd: '/goal', desc: 'Start or inspect a durable autonomous goal; /goal pause|resume|clear' },
+  { cmd: '/work', desc: 'Inspect, pause, resume, or cancel a durable long-running work plan' },
   { cmd: '/mode', desc: 'Switch Plan / Build mode (or press Tab)' },
   { cmd: '/mcp', desc: 'Manage MCP servers (Exa, Parallel, custom URL/token)' },
   { cmd: '/connect', desc: 'Open Connect Provider Wizard (Ctrl+K)' },
