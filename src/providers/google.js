@@ -36,10 +36,11 @@ async function streamGoogleRequest(opts, retryAttempt) {
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     if (m.role === 'user') {
-      contents.push({
-        role: 'user',
-        parts: [{ text: m.content }],
-      });
+      const parts = [{ text: String(m.content || '') }];
+      if (Array.isArray(m.attachments)) {
+        for (const att of m.attachments) parts.push({ inlineData: { mimeType: att.mimeType, data: att.data } });
+      }
+      contents.push({ role: 'user', parts });
     } else if (m.role === 'assistant') {
       if (m._geminiParts?.length) {
         // Replay exact raw Gemini parts including thoughtSignature on functionCall / thought / text parts.

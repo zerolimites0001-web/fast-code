@@ -3,6 +3,7 @@ import os from 'node:os';
 import { resolveSafePath } from './fs.js';
 
 const MAX_JOB_OUTPUT = 300_000;
+const MAX_JOB_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 let nextJobId = 1;
 
 function terminate(child, signalName) {
@@ -22,7 +23,7 @@ export class BackgroundJobManager {
   start({ command, cwd, timeoutMs = 300_000, owner = 'main', onUpdate } = {}) {
     if (!command) throw new Error('command is required');
     const safeCwd = resolveSafePath(os.homedir(), cwd || os.homedir());
-    const effectiveTimeout = Math.min(300_000, Math.max(1000, Number(timeoutMs) || 300_000));
+    const effectiveTimeout = Math.min(MAX_JOB_TIMEOUT_MS, Math.max(1000, Number(timeoutMs) || 300_000));
     const id = `cmd-${Date.now().toString(36)}-${(nextJobId++).toString(36)}`;
     const job = {
       id,

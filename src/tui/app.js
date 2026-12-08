@@ -1,4 +1,7 @@
 import { runAgentTurn, summarizeToolArgs } from '../core/agent.js';
+import { applyWorkPlanAction } from '../core/work-plan.js';
+import { toolReadImage } from '../tools/media.js';
+import { findPathCompletions } from './path-completion.js';
 import { refreshProjectContext } from '../core/memory.js';
 import { getModelMetadata } from '../providers/metadata.js';
 import { hasAnyConfiguredProvider, resolveApiKey, resolveProvider } from '../providers/registry.js';
@@ -12,7 +15,7 @@ import {
   renderWelcomeLines,
 } from './components.js';
 import { buildHelpModal, buildMetaModal } from './info-modal.js';
-import { ComposerState, renderComposerBox, renderSlashPopup } from './input.js';
+import { ComposerState, renderComposerBox, renderPathCompletionPopup, renderSlashPopup } from './input.js';
 import { parseKeySequence } from './keys.js';
 import { McpModal } from './mcp-modal.js';
 import { ModelsPickerModal } from './models-modal.js';
@@ -66,6 +69,32 @@ export function buildTranscriptFromMessages(messages) {
 
 export const TRANSCRIPT_CHUNK = 60; // messages per load window (fast resume on long chats)
 
+function splitCommandTokens(text) {
+  return String(text || '').match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\S+/g)?.map((token) => {
+    if ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))) {
+      return token.slice(1, -1).replace(/\\([\\"'])/g, '$1');
+    }
+    return token;
+  }) || [];
+}
+
+function parseImageAttachmentCommand(argument) {
+  const separator = argument.indexOf('--');
+  const pathText = separator >= 0 ? argument.slice(0, separator).trim() : argument;
+  const prompt = separator >= 0 ? argument.slice(separator + 2).trim() : '';
+  const tokens = splitCommandTokens(pathText);
+  const imagePattern = /\.(?:png|jpe?g|webp|gif|svg)$/i;
+  const paths = [];
+  let promptText = prompt;
+  if (separator >= 0) {
+    paths.push(...tokens);
+  } else {
+    while (tokens.length && imagePattern.test(tokens[0])) paths.push(tokens.shift());
+    promptText = tokens.join(' ').trim();
+  }
+  return { paths, prompt: promptText };
+}
+
 export class TuiApp {
   constructor(state, { startupMs, sessionCount = 0 } = {}) {
     this.state = state;
@@ -73,6 +102,7 @@ export class TuiApp {
     this.sessionCount = sessionCount;
     this.screen = new TuiScreen();
     this.composer = new ComposerState();
+    this.pathCompletion = null;
     this.loadedFrom = 0;
     this.lastMaxScroll = undefined;
     this.toolClickRows = new Map();
@@ -110,6 +140,21 @@ export class TuiApp {
     if (this.lastMaxScroll !== undefined && this.scrollOffset >= this.lastMaxScroll - 1) {
       if (this.loadOlderChunk()) this.scrollOffset += 1;
     }
+  }
+
+  applyPathCompletion() {
+    const completion = this.pathCompletion;
+    if (!completion?.matches.length) return;
+    const match = completion.matches[completion.index];
+    const quoted = completion.quoteChar;
+    const replacement = `${quoted}${match.value}${match.isDirectory ? '' : `${quoted} `}`;
+    const sourceText = completion.sourceText;
+    const suffix = sourceText.slice(completion.sourceCursor);
+    this.composer.text = `${sourceText.slice(0, completion.tokenStart)}${replacement}${suffix}`;
+    this.composer.cursor = completion.tokenStart + replacement.length;
+    completion.appliedText = this.composer.text;
+    completion.appliedCursor = this.composer.cursor;
+    this.scheduleRender();
   }
 
   async start() {
@@ -211,6 +256,9 @@ export class TuiApp {
     });
     this.state.messages = [];
     this.state.usage = this.state.session.usage;
+    this.state.workPlan = null;
+    this.state.subagentProfile = null;
+    this.state.nextSubagentProfile = null;
     this.transcript = [];
     this.loadedFrom = 0;
     this.scrollOffset = 0;
@@ -223,6 +271,9 @@ export class TuiApp {
     this.state.session = session;
     this.state.messages = session.messages || [];
     this.state.usage = session.usage || { inputTokens: 0, outputTokens: 0, costUsd: 0, turns: 0 };
+    this.state.workPlan = session.workPlan || null;
+    this.state.subagentProfile = session.subagentProfile || null;
+    this.state.nextSubagentProfile = null;
     if (session.providerId && resolveProvider(session.providerId, this.state.config)) {
       this.state.provider = resolveProvider(session.providerId, this.state.config);
       this.state.model = session.model || this.state.provider.defaultModel;
@@ -367,8 +418,30 @@ export class TuiApp {
         const picked = slashHits[Math.min(this.composer.slashIdx, slashHits.length - 1)];
         this.composer.text = picked.cmd + ' ';
         this.composer.cursor = this.composer.text.length;
+        this.pathCompletion = null;
         return;
       }
+    }
+
+    if (this.pathCompletion?.matches.length && this.pathCompletion.appliedText === this.composer.text && this.pathCompletion.appliedCursor === this.composer.cursor && ['up', 'down'].includes(ev.name)) {
+      const delta = ev.name === 'down' ? 1 : -1;
+      this.pathCompletion.index = (this.pathCompletion.index + delta + this.pathCompletion.matches.length) % this.pathCompletion.matches.length;
+      this.applyPathCompletion();
+      return;
+    }
+    if (ev.name === 'tab' && this.composer.text) {
+      const cached = this.pathCompletion;
+      if (cached?.matches.length && cached.appliedText === this.composer.text && cached.appliedCursor === this.composer.cursor) {
+        cached.index = (cached.index + 1) % cached.matches.length;
+        this.applyPathCompletion();
+        return;
+      }
+      const result = await findPathCompletions(this.composer.text, this.composer.cursor, this.state.cwd);
+      if (result.matches.length) {
+        this.pathCompletion = { ...result, index: 0, sourceText: this.composer.text, sourceCursor: this.composer.cursor };
+        this.applyPathCompletion();
+      }
+      return;
     }
 
     // Tab (when composer is empty) toggles Plan / Build mode
@@ -471,7 +544,7 @@ export class TuiApp {
     this.scheduleRender();
   }
 
-  async handleSubmittedInput(expandedText, displayText = expandedText, queuedView = null) {
+  async handleSubmittedInput(expandedText, displayText = expandedText, queuedView = null, attachments = []) {
     if (expandedText.startsWith('/')) {
       await this.handleSlashCommand(expandedText);
       return;
@@ -481,7 +554,7 @@ export class TuiApp {
       view.queued = true;
       if (!queuedView) this.transcript.push(view);
       const queuePosition = this.messageQueue.length + 1;
-      this.messageQueue.push({ expandedText, displayText, view });
+      this.messageQueue.push({ expandedText, displayText, view, attachments });
       this.pushNotice('info', `Message queued (#${queuePosition}); it will run after the current turn.`);
       this.scheduleRender();
       return;
@@ -497,6 +570,7 @@ export class TuiApp {
     let activeToolView = null;
 
     const turn = runAgentTurn(this.state, expandedText, {
+      attachments,
       onStatus: (label, detail) => {
         if (label) this.busyState = { label, detail, startedAt: Date.now() };
         this.scheduleRender();
@@ -561,6 +635,13 @@ export class TuiApp {
         this.pushNotice(item.urgent ? 'warn' : 'info', `Message from ${item.from}: ${item.message}`);
         this.scheduleRender();
       },
+      onWorkPlanUpdate: (plan, action) => {
+        if (plan && ['create', 'pause', 'resume', 'complete', 'cancel', 'checkpoint'].includes(action)) {
+          const done = plan.tasks.filter((task) => task.status === 'completed').length;
+          this.pushNotice(action === 'complete' ? 'ok' : action === 'pause' || action === 'cancel' ? 'warn' : 'info', `Work plan ${action}: ${done}/${plan.tasks.length} tasks verified.`);
+        }
+        this.scheduleRender();
+      },
       onToolDone: (tv, res) => {
         if (tv) {
           tv.status = res.isError ? 'error' : 'ok';
@@ -592,7 +673,7 @@ export class TuiApp {
       const next = this.messageQueue.shift();
       if (next) {
         next.view.queued = false;
-        this.handleSubmittedInput(next.expandedText, next.displayText, next.view);
+        this.handleSubmittedInput(next.expandedText, next.displayText, next.view, next.attachments);
       } else {
         this.scheduleRender();
       }
@@ -655,11 +736,85 @@ export class TuiApp {
         this.activeModal = new AgentsModal(this);
         return;
 
+      case '/attach':
+      case '/image':
+      case '/img': {
+        const { paths, prompt } = parseImageAttachmentCommand(arg);
+        if (paths.length > 8) {
+          this.pushNotice('error', 'Please attach at most 8 images per prompt.');
+          return;
+        }
+        if (!paths.length || !prompt) {
+          this.pushNotice('info', 'Usage: /attach /path/image.png [/path/another.jpg] -- describe what to do with the image(s)');
+          return;
+        }
+        const attachments = [];
+        for (const imagePath of paths) {
+          try {
+            const image = await toolReadImage({ path: imagePath }, this.state.cwd);
+            if (!image.attachments?.length) throw new Error('This image format is not supported for direct image attachments. Use PNG, JPEG, WebP, or GIF.');
+            attachments.push(...image.attachments);
+          } catch (error) {
+            this.pushNotice('error', `Could not attach ${imagePath}: ${error.message}`);
+            return;
+          }
+        }
+        const display = `${prompt} · ${paths.join(', ')}`;
+        await this.handleSubmittedInput(prompt, display, null, attachments);
+        return;
+      }
+
       case '/save':
         if (arg) this.state.session.title = arg;
         await saveSession(this.state.session);
         this.pushNotice('ok', `Saved session "${this.state.session.title}" (${this.state.session.id})`);
         return;
+
+      case '/goal':
+      case '/work': {
+        let action = arg.toLowerCase();
+        const isGoalCommand = cmd === '/goal';
+        if (action === 'clear') action = 'cancel';
+        const directGoal = isGoalCommand && action && !['status', 'pause', 'resume', 'cancel', 'clear', 'start'].includes(action) && !action.startsWith('start ');
+        if (directGoal || action === 'start' || action.startsWith('start ')) {
+          if (this.state.workPlan && ['active', 'paused', 'blocked'].includes(this.state.workPlan.status)) {
+            this.pushNotice('warn', `A work plan is already ${this.state.workPlan.status}. Use /work resume or /work cancel first.`);
+            return;
+          }
+          const explicitGoal = directGoal ? arg : arg.slice('start'.length).trim();
+          const previousGoal = [...this.state.messages].reverse().find((message) => message.role === 'user' && message.content && !String(message.content).startsWith('[Compacted') && !String(message.content).startsWith('The work plan is still active') && !String(message.content).startsWith('Subagent update(s)'))?.content;
+          const goal = explicitGoal || previousGoal;
+          if (!goal) {
+            this.pushNotice('info', 'Usage: /work start [goal]. If omitted, I will use the latest user request in this session.');
+            return;
+          }
+          this.handleSubmittedInput(`Start a durable long-running work plan for this goal: ${goal}\nFirst call manage_work action=create with a concise goal and independently verifiable task list, then execute the tasks in order. Save checkpoints at meaningful milestones and continue until all tasks have evidence-backed verification.`, `Start work plan: ${String(goal).slice(0, 120)}`);
+          return;
+        }
+        if (!this.state.workPlan) {
+          this.pushNotice('info', 'No durable work plan in this session. Ask for a substantial multi-step goal; fast-code will create one with checkpoints.');
+          return;
+        }
+        if (action === 'pause' || action === 'cancel' || action === 'resume') {
+          const result = applyWorkPlanAction(this.state.workPlan, { action, reason: action === 'pause' ? 'Paused by the user via /work pause.' : action === 'cancel' ? 'Cancelled by the user via /work cancel.' : '' });
+          if (result.isError) {
+            this.pushNotice('warn', result.output);
+            return;
+          }
+          this.state.workPlan = result.plan;
+          this.state.session.workPlan = result.plan;
+          if (action !== 'resume') this.state.abortController?.abort(new Error(`Work plan ${action}d by user`));
+          await saveSession(this.state.session);
+          this.pushNotice(action === 'resume' ? 'ok' : 'warn', result.output);
+          if (action === 'resume') this.handleSubmittedInput('Continue the active durable work plan from its latest checkpoint. Verify the task ledger and proceed with the next unfinished task.');
+          return;
+        }
+        const plan = this.state.workPlan;
+        const completed = plan.tasks.filter((task) => task.status === 'completed').length;
+        const current = plan.tasks.find((task) => task.status === 'in_progress');
+        this.pushNotice(plan.status === 'active' ? 'info' : 'ok', `Work plan ${plan.status}: ${completed}/${plan.tasks.length} tasks verified · ${current ? `current: ${current.title}` : 'no task in progress'}${plan.latestCheckpoint?.summary ? ` · checkpoint: ${plan.latestCheckpoint.summary}` : ''}. Usage: /work [pause|resume|cancel]`);
+        return;
+      }
 
       case '/meta':
         this.activeModal = buildMetaModal(this.state);
@@ -754,6 +909,9 @@ export class TuiApp {
       : [];
 
     const slashPopup = !this.activeModal && !this.pendingPermission ? renderSlashPopup(this.composer, W) : [];
+    const pathPopup = !this.activeModal && !this.pendingPermission && this.pathCompletion?.appliedText === this.composer.text && this.pathCompletion.appliedCursor === this.composer.cursor
+      ? renderPathCompletionPopup(this.pathCompletion.matches, this.pathCompletion.index, W)
+      : [];
 
     const { boxLines: composerLines, cursorRowOffset, cursorCol } = renderComposerBox({
       composer: this.composer,
@@ -763,7 +921,7 @@ export class TuiApp {
       agentMode: this.state.agentMode,
     });
 
-    const bottomDock = [...permissionLines, ...slashPopup, ...composerLines];
+    const bottomDock = [...permissionLines, ...slashPopup, ...pathPopup, ...composerLines];
     const bodyHeight = Math.max(4, H - headerLines.length - bottomDock.length);
 
     const hasKey = !this.state.provider.requiresKey || Boolean(resolveApiKey(this.state.provider, this.state.config));

@@ -33,7 +33,13 @@ async function streamAnthropicRequest(opts, retryAttempt) {
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     if (m.role === 'user') {
-      apiMessages.push({ role: 'user', content: m.content });
+      const content = Array.isArray(m.attachments) && m.attachments.length
+        ? [{ type: 'text', text: String(m.content || '') }, ...m.attachments.map((att) => ({
+            type: 'image',
+            source: { type: 'base64', media_type: att.mimeType, data: att.data },
+          }))]
+        : m.content;
+      apiMessages.push({ role: 'user', content });
     } else if (m.role === 'assistant') {
       if (m._anthropicBlocks?.length) {
         apiMessages.push({ role: 'assistant', content: m._anthropicBlocks });

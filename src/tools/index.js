@@ -95,7 +95,7 @@ export const BUILTIN_TOOLS = [
       properties: {
         command: { type: 'string', description: 'Shell command to execute' },
         cwd: { type: 'string', description: 'Optional working directory, relative paths resolve from the project; defaults to the user home directory' },
-        timeout_ms: { type: 'integer', description: 'Timeout in ms (default 60000)' },
+        timeout_ms: { type: 'integer', description: 'Timeout in ms (default 60000, max 21600000 / 6 hours)' },
         background: { type: 'boolean', description: 'Start this command in the background and return a job ID immediately' },
       },
       required: ['command'],
@@ -131,6 +131,67 @@ export const BUILTIN_TOOLS = [
       type: 'object',
       properties: { job_id: { type: 'string', description: 'Background command job ID' } },
       required: ['job_id'],
+    },
+  },
+  {
+    name: 'manage_memory',
+    description: 'Read or maintain the repository’s permanent MEMORY.md. Use concise, verified, reusable facts only; choose a predefined topic, deduplicate notes, update stale facts, and never store secrets or temporary task chatter. This bounded tool can autonomously edit only the nearest repository MEMORY.md; it cannot choose an arbitrary path.',
+    readOnly: false,
+    noSubagent: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['read', 'add', 'replace', 'remove'], description: 'Read all permanent notes, add a note, replace an exact note, or remove an exact note' },
+        topic: { type: 'string', enum: ['project', 'architecture', 'commands', 'conventions', 'decisions', 'preferences', 'pitfalls', 'questions'], description: 'Structured MEMORY.md section for the note' },
+        entry: { type: 'string', description: 'Concise factual note to add or replacement text' },
+        old_entry: { type: 'string', description: 'Exact existing note text (without the leading dash) to replace or remove' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'manage_work',
+    description: 'Maintain a durable, resumable work plan for long-running multi-step tasks. Create a plan first, update tasks with evidence, save checkpoints at milestones, pause when blocked or waiting for user input, and only complete after all tasks are verified.',
+    readOnly: true,
+    noSubagent: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['create', 'update_task', 'checkpoint', 'status', 'pause', 'resume', 'complete', 'cancel'], description: 'Operation to perform on the session work plan' },
+        goal: { type: 'string', description: 'Overall user goal, required for create' },
+        tasks: {
+          type: 'array',
+          description: 'Ordered, independently verifiable tasks for create (maximum 40)',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: 'Stable task ID; generated if omitted' },
+              title: { type: 'string', description: 'Short task description' },
+              acceptance: { type: 'string', description: 'Concrete acceptance criteria' },
+            },
+            required: ['title'],
+          },
+        },
+        task_id: { type: 'string', description: 'Task to update' },
+        task_status: { type: 'string', enum: ['queued', 'in_progress', 'completed', 'blocked'], description: 'New task status; completed requires evidence' },
+        note: { type: 'string', description: 'Current findings or task notes' },
+        evidence: { type: 'string', description: 'Observed verification evidence required to mark a task completed' },
+        checkpoint: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string', description: 'What has been done and current state' },
+            current_task_id: { type: 'string' },
+            files_changed: { type: 'array', items: { type: 'string' } },
+            decisions: { type: 'array', items: { type: 'string' } },
+            tests_run: { type: 'array', items: { type: 'string' } },
+            next_steps: { type: 'array', items: { type: 'string' } },
+            blockers: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['summary'],
+        },
+        reason: { type: 'string', description: 'Reason for pausing or cancelling' },
+      },
+      required: ['action'],
     },
   },
   {
@@ -261,6 +322,8 @@ export function needsPermission(toolName, permissionMode, sessionAllowed) {
   if (permissionMode === 'strict') {
     return true;
   }
+  // The user explicitly enabled persistent memory; the tool can only edit bounded sections in MEMORY.md.
+  if (toolName === 'manage_memory') return false;
   // MCP tools & read-only tools are auto-approved in ask/auto-edit unless strict mode
   if (!def || def.readOnly) return false;
   if (permissionMode === 'auto-edit' && (toolName === 'write_file' || toolName === 'edit_file')) {
@@ -286,7 +349,7 @@ export async function authorizeTool(tc, permissionMode, sessionAllowed, askPermi
 }
 
 export async function executeTool(name, args, ctx) {
-  const { cwd, signal, state, mcpManager, runSubagents, waitSubagents, configureSubagents, notifyParent, backgroundJobs, owner = 'main' } = ctx;
+  const { cwd, signal, state, mcpManager, runSubagents, waitSubagents, configureSubagents, manageWork, manageMemory, notifyParent, backgroundJobs, owner = 'main' } = ctx;
   try {
     switch (name) {
       case 'read_file':
@@ -325,6 +388,10 @@ export async function executeTool(name, args, ctx) {
       }
       case 'stop_command':
         return backgroundJobs ? backgroundJobs.stop(args.job_id, owner) : { output: 'Background command manager is unavailable.', isError: true };
+      case 'manage_memory':
+        return manageMemory ? await manageMemory(args) : { output: 'Permanent memory management is unavailable.', isError: true };
+      case 'manage_work':
+        return manageWork ? await manageWork(args) : { output: 'Durable work-plan management is unavailable.', isError: true };
       case 'configure_subagents':
         return configureSubagents ? await configureSubagents(args) : { output: 'Subagent profile management is unavailable.', isError: true };
       case 'wait_agents':
