@@ -38,6 +38,35 @@ export function repairInterruptedToolCalls(messages = []) {
   return messages;
 }
 
+export function hasSuccessfulVerificationExecution(messages = []) {
+  const calls = new Map();
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      for (const call of message.toolCalls || []) calls.set(call.id, call);
+      continue;
+    }
+    if (message.role !== 'tool' || message.isError) continue;
+    const call = calls.get(message.toolCallId);
+    if (!call) continue;
+    if (/browser|playwright|puppeteer|cypress/i.test(call.name)) return true;
+
+    if (call.name === 'bash') {
+      const command = String(call.args?.command || '');
+      const verificationCommand = /(?:^|&&|\|\||;)\s*(?:npm\s+(?:test|run\s+(?:test|build|start|dev|preview|lint|check))|pnpm\s+(?:test|run\s+(?:test|build|start|dev|preview|lint|check))|yarn\s+(?:test|(?:run\s+)?(?:build|start|dev|lint|check))|bun\s+(?:test|run\s+(?:test|build|start|dev|preview|lint|check))|npx\s+(?:playwright|vite|webpack|eslint|tsc)\b|(?:node|python3?|pytest|cargo|go)\s+|curl\s+|wget\s+)/i.test(command);
+      if (verificationCommand && /^Exit code:\s*0\b/m.test(String(message.content || ''))) return true;
+    }
+
+    if (call.name === 'wait_command' && /\bcompleted\s+\(exit\s+0\)/i.test(String(message.content || ''))) {
+      const jobId = String(call.args?.job_id || '');
+      const startCall = [...calls.values()].find((candidate) => candidate.name === 'bash'
+        && String(candidate.args?.command || '').match(/(?:^|&&|\|\||;)\s*(?:npm|pnpm|yarn|bun|npx|node|python3?|pytest|cargo|go|curl|wget)\b/i)
+        && String(messages.find((item) => item.role === 'tool' && item.toolCallId === candidate.id)?.content || '').includes(jobId));
+      if (startCall) return true;
+    }
+  }
+  return false;
+}
+
 function authorizeWithQueue(state, tc, hooks, summary) {
   const run = async () => {
     if (shouldAutoApproveWorkPlanTools(state)) return true;
@@ -601,6 +630,12 @@ export async function runAgentTurn(state, userText, hooks = {}) {
             return result;
           },
           manageWork: async (args = {}) => {
+            if (args.action === 'complete' && !hasSuccessfulVerificationExecution(state.messages)) {
+              return {
+                output: 'Cannot complete this goal yet: no successful verification command or browser/playtest tool execution is recorded in the session. Actually run the tests/build/smoke check or exercise the product, inspect its result, then record that observed outcome in the work-plan checkpoint.',
+                isError: true,
+              };
+            }
             const result = applyWorkPlanAction(state.workPlan, args);
             if (result.plan) state.workPlan = result.plan;
             if (args.action === 'create' && !result.isError && state.workPlan && state.goalAutoApprovePending === 'enabled') {
