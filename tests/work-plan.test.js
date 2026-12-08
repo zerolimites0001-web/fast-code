@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyWorkPlanAction, formatWorkPlanForPrompt, getWorkPlanAgentMode, shouldAutoApproveWorkPlanTools } from '../src/core/work-plan.js';
-import { repairInterruptedToolCalls } from '../src/core/agent.js';
+import { hasSuccessfulVerificationExecution, repairInterruptedToolCalls } from '../src/core/agent.js';
 import { getActiveToolDefinitions } from '../src/tools/index.js';
 
 test('durable work plans require a goal, tasks, and evidence before completion', () => {
@@ -77,6 +77,24 @@ test('work-plan execution requires concrete acceptance criteria and observed run
 
   plan = applyWorkPlanAction(plan, { action: 'checkpoint', checkpoint: { summary: 'Launched and manually played the main loop.', tests_run: ['Manual playtest: launched the game, used movement controls, completed a round, and confirmed score updates.'] } }).plan;
   assert.equal(applyWorkPlanAction(plan, { action: 'complete' }).isError, false);
+});
+
+test('goal completion can verify actual successful tool executions instead of trusting written claims', () => {
+  assert.equal(hasSuccessfulVerificationExecution([]), false);
+  const toolRun = [
+    { role: 'assistant', toolCalls: [{ id: 'test-1', name: 'bash', args: { command: 'npm test' } }] },
+    { role: 'tool', toolCallId: 'test-1', toolName: 'bash', content: 'Exit code: 0\\n61 tests passed', isError: false },
+  ];
+  assert.equal(hasSuccessfulVerificationExecution(toolRun), true);
+
+  const notVerification = [
+    { role: 'assistant', toolCalls: [{ id: 'echo-1', name: 'bash', args: { command: 'echo created' } }] },
+    { role: 'tool', toolCallId: 'echo-1', toolName: 'bash', content: 'Exit code: 0\\ncreated', isError: false },
+  ];
+  assert.equal(hasSuccessfulVerificationExecution(notVerification), false);
+
+  const failedRun = toolRun.map((message) => message.role === 'tool' ? { ...message, isError: true, content: 'Exit code: 1' } : message);
+  assert.equal(hasSuccessfulVerificationExecution(failedRun), false);
 });
 
 test('goal allow-all permission stays scoped to the work plan and promotes it to build mode', () => {
