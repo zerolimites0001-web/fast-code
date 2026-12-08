@@ -383,7 +383,7 @@ export function renderPermissionBar({ pending, width }) {
   const preview = pending.preview || '';
   const lines = [
     truncateAnsi(`${paint(c.warn + c.bold, 'Allow')} ${paint(c.accent + c.bold, pending.toolName)} ${paint(c.text, preview)}`, width - 6),
-    `${paint(c.ok + c.bold, '[y] Yes')}   ${paint(c.accent + c.bold, '[a] Always (session)')}   ${paint(c.err + c.bold, '[n] No / Esc')}`,
+    truncateAnsi(`${paint(c.ok + c.bold, '[y] Yes')}   ${paint(c.accent + c.bold, '[a] Always (session)')}${pending.allowGoal ? `   ${paint(c.brand + c.bold, '[g] Goal: allow all')}` : ''}   ${paint(c.err + c.bold, '[n] No / Esc')}`, width - 6),
   ];
   return renderBox({
     title: 'Permission Required',

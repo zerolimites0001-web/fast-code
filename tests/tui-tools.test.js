@@ -3,13 +3,20 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { renderTranscript } from '../src/tui/components.js';
+import { renderPermissionBar, renderTranscript } from '../src/tui/components.js';
 import { parseKeySequence } from '../src/tui/keys.js';
 import { stripAnsi } from '../src/utils/format.js';
 import { buildDiffLines } from '../src/utils/diff.js';
 import { toolWrite } from '../src/tools/fs.js';
 
 const renderTool = (item) => renderTranscript({ items: [item], width: 92, showThinking: false, tick: 0 }).join('\n');
+
+test('permission prompt offers one-shot approval for all tools scoped to the current goal', () => {
+  const goalPrompt = stripAnsi(renderPermissionBar({ pending: { toolName: 'bash', preview: 'npm test', allowGoal: true }, width: 100 }).join('\n'));
+  assert.match(goalPrompt, /\[g\] Goal: allow all/);
+  const regularPrompt = stripAnsi(renderPermissionBar({ pending: { toolName: 'bash', preview: 'npm test', allowGoal: false }, width: 100 }).join('\n'));
+  assert.doesNotMatch(regularPrompt, /All tools for this goal/);
+});
 
 test('command cards are compact by default and reveal command output when expanded', () => {
   const tool = {

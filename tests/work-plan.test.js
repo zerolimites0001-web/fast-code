@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyWorkPlanAction, formatWorkPlanForPrompt } from '../src/core/work-plan.js';
+import { applyWorkPlanAction, formatWorkPlanForPrompt, getWorkPlanAgentMode, shouldAutoApproveWorkPlanTools } from '../src/core/work-plan.js';
 import { repairInterruptedToolCalls } from '../src/core/agent.js';
 import { getActiveToolDefinitions } from '../src/tools/index.js';
 
@@ -29,7 +29,7 @@ test('work plan checkpoints persist actionable state and can pause/resume', () =
   let plan = applyWorkPlanAction(null, {
     action: 'create',
     goal: 'Finish a long task',
-    tasks: [{ id: 'one', title: 'First task' }],
+    tasks: [{ id: 'one', title: 'First task', acceptance: 'Feature implemented and verified' }],
   }).plan;
   plan = applyWorkPlanAction(plan, {
     action: 'checkpoint',
@@ -48,15 +48,44 @@ test('work plan checkpoints persist actionable state and can pause/resume', () =
 
 test('work plan IDs are unique and completed tasks need evidence before mission completion', () => {
   const duplicate = applyWorkPlanAction(null, {
-    action: 'create', goal: 'Bad plan', tasks: [{ id: 'same', title: 'One' }, { id: 'same', title: 'Two' }],
+    action: 'create', goal: 'Bad plan', tasks: [{ id: 'same', title: 'One', acceptance: 'first is verified' }, { id: 'same', title: 'Two', acceptance: 'second is verified' }],
   });
   assert.equal(duplicate.isError, true);
   assert.match(duplicate.output, /unique/);
 
-  let plan = applyWorkPlanAction(null, { action: 'create', goal: 'Goal', tasks: [{ id: 'one', title: 'Task' }] }).plan;
-  plan = applyWorkPlanAction(plan, { action: 'update_task', task_id: 'one', task_status: 'completed', evidence: 'node --test passed' }).plan;
+  let plan = applyWorkPlanAction(null, { action: 'create', goal: 'Goal', tasks: [{ id: 'one', title: 'Task', acceptance: 'The feature works correctly' }] }).plan;
+  plan = applyWorkPlanAction(plan, { action: 'update_task', task_id: 'one', task_status: 'completed', evidence: 'node --test passed with all tests green' }).plan;
+  const noRunEvidence = applyWorkPlanAction(plan, { action: 'complete' });
+  assert.equal(noRunEvidence.isError, true);
+  assert.match(noRunEvidence.output, /checkpoint recording/);
+  plan = applyWorkPlanAction(plan, { action: 'checkpoint', checkpoint: { summary: 'Ran the requested verification.', tests_run: ['node --test: 60 tests passed'] } }).plan;
   plan = applyWorkPlanAction(plan, { action: 'complete' }).plan;
   assert.equal(plan.status, 'completed');
+});
+
+test('work-plan execution requires concrete acceptance criteria and observed run/playtest evidence', () => {
+  const incomplete = applyWorkPlanAction(null, { action: 'create', goal: 'Make a game', tasks: [{ title: 'Create a game' }] });
+  assert.equal(incomplete.isError, true);
+  assert.match(incomplete.output, /acceptance criterion/);
+
+  let plan = applyWorkPlanAction(null, { action: 'create', goal: 'Make a game', tasks: [{ id: 'playtest', title: 'Polish and test the game', acceptance: 'The game launches, controls work, and the main loop is playable.' }] }).plan;
+  plan = applyWorkPlanAction(plan, { action: 'update_task', task_id: 'playtest', task_status: 'completed', evidence: 'Launched the game and played through a complete round; movement and scoring behaved as expected.' }).plan;
+  plan = applyWorkPlanAction(plan, { action: 'checkpoint', checkpoint: { summary: 'Completed initial implementation.', tests_run: ['No tests run yet'] } }).plan;
+  const premature = applyWorkPlanAction(plan, { action: 'complete' });
+  assert.equal(premature.isError, true);
+  assert.match(premature.output, /actual verification run/);
+
+  plan = applyWorkPlanAction(plan, { action: 'checkpoint', checkpoint: { summary: 'Launched and manually played the main loop.', tests_run: ['Manual playtest: launched the game, used movement controls, completed a round, and confirmed score updates.'] } }).plan;
+  assert.equal(applyWorkPlanAction(plan, { action: 'complete' }).isError, false);
+});
+
+test('goal allow-all permission stays scoped to the work plan and promotes it to build mode', () => {
+  assert.equal(shouldAutoApproveWorkPlanTools({ config: { permissionMode: 'strict' }, agentMode: 'plan' }), false);
+  assert.equal(getWorkPlanAgentMode({ agentMode: 'plan', goalAutoApprovePending: 'offer' }), 'build');
+  assert.equal(shouldAutoApproveWorkPlanTools({ goalAutoApprovePending: 'enabled' }), true);
+  assert.equal(shouldAutoApproveWorkPlanTools({ workPlan: { status: 'active', allowAllTools: true } }), true);
+  assert.equal(shouldAutoApproveWorkPlanTools({ workPlan: { status: 'active' } }), false);
+  assert.equal(getWorkPlanAgentMode({ agentMode: 'plan', workPlan: { status: 'active' } }), 'build');
 });
 
 test('work-plan tool is exclusive to the main agent', () => {

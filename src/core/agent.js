@@ -3,7 +3,7 @@ import { streamChat } from '../providers/index.js';
 import { listAllProviders, resolveApiKey, resolveProvider } from '../providers/registry.js';
 import { getModelMetadata } from '../providers/metadata.js';
 import { BackgroundJobManager } from '../tools/jobs.js';
-import { applyWorkPlanAction, formatWorkPlanForPrompt } from './work-plan.js';
+import { applyWorkPlanAction, formatWorkPlanForPrompt, getWorkPlanAgentMode, shouldAutoApproveWorkPlanTools } from './work-plan.js';
 import { managePermanentMemory } from './memory-store.js';
 import { createSessionRecord, saveSession } from '../storage/sessions.js';
 import { authorizeTool, executeTool, getActiveToolDefinitions, isToolAllowedInMode } from '../tools/index.js';
@@ -39,7 +39,18 @@ export function repairInterruptedToolCalls(messages = []) {
 }
 
 function authorizeWithQueue(state, tc, hooks, summary) {
-  const run = () => authorizeTool(tc, state.config.permissionMode, state.sessionAllowed, hooks.askPermission, summary);
+  const run = async () => {
+    if (shouldAutoApproveWorkPlanTools(state)) return true;
+    const askPermission = async (...args) => {
+      const decision = await hooks.askPermission?.(...args);
+      if (decision !== 'goal') return decision;
+      if (state.workPlan?.status === 'active') state.workPlan.allowAllTools = true;
+      else if (state.goalAutoApprovePending) state.goalAutoApprovePending = 'enabled';
+      await persistAgentState(state).catch(() => {});
+      return 'yes';
+    };
+    return authorizeTool(tc, state.config.permissionMode, state.sessionAllowed, askPermission, summary);
+  };
   const result = (state.permissionQueue || Promise.resolve()).then(run, run);
   state.permissionQueue = result.then(() => undefined, () => undefined);
   return result;
@@ -160,10 +171,11 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
   record.providerId = provider.id;
   record.model = model;
   record.profile = { providerId: provider.id, model };
-  const allowWrites = parentState.agentMode === 'build' && Boolean(task.allow_writes);
+  const parentAgentMode = getWorkPlanAgentMode(parentState);
+  const allowWrites = parentAgentMode === 'build' && Boolean(task.allow_writes || (parentState.workPlan?.status === 'active' && parentState.workPlan.allowAllTools));
   const mcpTools = parentState.mcpManager ? parentState.mcpManager.getToolDefinitions() : [];
   const tools = getActiveToolDefinitions({
-    agentMode: parentState.agentMode,
+    agentMode: parentAgentMode,
     mcpTools,
     isSubagent: true,
     allowSubagentWrites: allowWrites,
@@ -235,7 +247,7 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
         hooks.onSubagentStep?.(role, tc.name, summary);
         update();
         let out;
-        if (!tools.some((tool) => tool.name === tc.name) || !isToolAllowedInMode(tc.name, parentState.agentMode)) {
+        if (!tools.some((tool) => tool.name === tc.name) || !isToolAllowedInMode(tc.name, parentAgentMode)) {
           out = { output: `Denied: ${tc.name} is not enabled for this subagent task.`, isError: true };
         } else if (!(await authorizeWithQueue(parentState, tc, hooks, `[${role}] ${summary}`))) {
           out = { output: 'Denied: explicit approval was not granted.', isError: true };
@@ -352,8 +364,9 @@ export async function runAgentTurn(state, userText, hooks = {}) {
 
       const apiKey = resolveApiKey(state.provider, state.config);
       const mcpTools = state.mcpManager ? state.mcpManager.getToolDefinitions() : [];
+      const agentMode = getWorkPlanAgentMode(state);
       const activeTools = getActiveToolDefinitions({
-        agentMode: state.agentMode,
+        agentMode,
         mcpTools,
       });
 
@@ -364,18 +377,18 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         gitInfo: state.gitInfo,
         model: state.model,
         provider: state.provider,
-        agentMode: state.agentMode,
+        agentMode,
         mcpTools,
       });
       const providerOptions = listAllProviders(state.config).map((provider) => `${provider.id} (${provider.label})`).join(', ');
       systemPrompt += `\n\nSubagent orchestration: available provider IDs are ${providerOptions}. Use configure_subagents to set a session default or one-batch temporary provider/model; spawn_agents task fields provider_id/model are per-task overrides. Spawned agents have separate message histories. Background commands return job IDs; use wait_command/command_status/stop_command. Use wait_agents to pause; notify_parent with urgent=true interrupts this response and wakes you with the message.`;
       if (state.subagentProfile) systemPrompt += `\nCurrent subagent default: ${state.subagentProfile.providerId} / ${state.subagentProfile.model}.`;
-      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria.\n\nPermanent memory: MEMORY.md is the structured, cross-session repository memory. When you discover verified, durable architecture, commands, conventions, decisions, explicit user preferences, or recurring pitfalls that will help future tasks, autonomously use manage_memory to add or update a concise note under the matching topic. Read and deduplicate before adding; correct stale notes and remove obsolete ones. Never save secrets, credentials, private data, or temporary task chatter. Keep this memory small and factual.';
+      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria. For any game, app, or user-facing UI, create distinct implementation, polish, and run/playtest verification tasks; do not stop after producing a minimal artifact or merely compiling. Launch the actual product, exercise primary user flows and controls, inspect the result, fix issues, and iterate on quality. Save exact commands and observed outcomes in a checkpoint before completion. If launch/testing is blocked, pause and report the blocker rather than claiming success.\n\nPermanent memory: MEMORY.md is the structured, cross-session repository memory. When you discover verified, durable architecture, commands, conventions, decisions, explicit user preferences, or recurring pitfalls that will help future tasks, autonomously use manage_memory to add or update a concise note under the matching topic. Read and deduplicate before adding; correct stale notes and remove obsolete ones. Never save secrets, credentials, private data, or temporary task chatter. Keep this memory small and factual.';
       if (state.workPlan && ['active', 'paused', 'blocked'].includes(state.workPlan.status)) systemPrompt += `\n\n${formatWorkPlanForPrompt(state.workPlan)}`;
 
       const activeThinking = getActiveThinking(state.config, state.provider, state.model, state.meta);
 
-      hooks.onStatus?.(step === 0 ? 'Thinking' : 'Continuing', state.agentMode.toUpperCase());
+      hooks.onStatus?.(step === 0 ? 'Thinking' : 'Continuing', state.workPlan?.allowAllTools ? 'GOAL · ALL TOOLS' : agentMode.toUpperCase());
       const assistantView = hooks.onAssistantStart?.() || null;
       const requestController = new AbortController();
       const abortRequest = () => requestController.abort(abortCtrl.signal.reason);
@@ -497,7 +510,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
         const summary = summarizeToolArgs(tc.name, tc.args);
         const toolView = hooks.onToolStart?.(tc, summary) || null;
 
-        if (!isToolAllowedInMode(tc.name, state.agentMode)) {
+        if (!isToolAllowedInMode(tc.name, agentMode)) {
           hooks.onToolDone?.(toolView, { output: 'Blocked: PLAN mode is read-only.', isError: true });
           state.messages.push({
             role: 'tool',
@@ -590,6 +603,10 @@ export async function runAgentTurn(state, userText, hooks = {}) {
           manageWork: async (args = {}) => {
             const result = applyWorkPlanAction(state.workPlan, args);
             if (result.plan) state.workPlan = result.plan;
+            if (args.action === 'create' && !result.isError && state.workPlan && state.goalAutoApprovePending === 'enabled') {
+              state.workPlan.allowAllTools = true;
+            }
+            if (args.action === 'create' && !result.isError) state.goalAutoApprovePending = null;
             scheduleGoalDeadline();
             state.session.workPlan = state.workPlan || null;
             hooks.onWorkPlanUpdate?.(state.workPlan, args.action);
@@ -708,6 +725,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
   } finally {
     if (goalDeadlineTimer) clearTimeout(goalDeadlineTimer);
     state.abortController = null;
+    state.goalAutoApprovePending = null;
     hooks.onStatus?.(null, '');
     await persistAgentState(state);
     state.runStartedAt = null;

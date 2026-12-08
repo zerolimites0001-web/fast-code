@@ -303,6 +303,8 @@ export class TuiApp {
         this.resolvePermission('yes');
       } else if (ev.name === 'a' || (ev.name === 'text' && ev.text.toLowerCase() === 'a')) {
         this.resolvePermission('always');
+      } else if ((ev.name === 'g' || (ev.name === 'text' && ev.text.toLowerCase() === 'g')) && this.pendingPermission.allowGoal) {
+        this.resolvePermission('goal');
       } else if (ev.name === 'n' || ev.name === 'escape' || (ev.name === 'text' && ev.text.toLowerCase() === 'n')) {
         this.resolvePermission('no');
       } else if (ev.ctrl && ev.name === 'c') {
@@ -544,7 +546,7 @@ export class TuiApp {
     this.scheduleRender();
   }
 
-  async handleSubmittedInput(expandedText, displayText = expandedText, queuedView = null, attachments = []) {
+  async handleSubmittedInput(expandedText, displayText = expandedText, queuedView = null, attachments = [], goalAutoApprove = null) {
     if (expandedText.startsWith('/')) {
       await this.handleSlashCommand(expandedText);
       return;
@@ -554,7 +556,7 @@ export class TuiApp {
       view.queued = true;
       if (!queuedView) this.transcript.push(view);
       const queuePosition = this.messageQueue.length + 1;
-      this.messageQueue.push({ expandedText, displayText, view, attachments });
+      this.messageQueue.push({ expandedText, displayText, view, attachments, goalAutoApprove });
       this.pushNotice('info', `Message queued (#${queuePosition}); it will run after the current turn.`);
       this.scheduleRender();
       return;
@@ -568,6 +570,7 @@ export class TuiApp {
     this.render();
 
     let activeToolView = null;
+    if (goalAutoApprove) this.state.goalAutoApprovePending = goalAutoApprove;
 
     const turn = runAgentTurn(this.state, expandedText, {
       attachments,
@@ -659,6 +662,7 @@ export class TuiApp {
           this.pendingPermission = {
             toolName: tc.name,
             preview: summary,
+            allowGoal: Boolean(this.state.workPlan?.status === 'active' || this.state.goalAutoApprovePending),
             resolve,
           };
           this.scheduleRender();
@@ -673,7 +677,7 @@ export class TuiApp {
       const next = this.messageQueue.shift();
       if (next) {
         next.view.queued = false;
-        this.handleSubmittedInput(next.expandedText, next.displayText, next.view, next.attachments);
+        this.handleSubmittedInput(next.expandedText, next.displayText, next.view, next.attachments, next.goalAutoApprove);
       } else {
         this.scheduleRender();
       }
@@ -774,21 +778,37 @@ export class TuiApp {
       case '/work': {
         let action = arg.toLowerCase();
         const isGoalCommand = cmd === '/goal';
+        const allowAllCommand = isGoalCommand && (action === 'allow-all' || action.startsWith('allow-all '));
+        const goalFromAllowAll = allowAllCommand ? arg.slice('allow-all'.length).trim() : '';
+        const requireApprovalCommand = isGoalCommand && ['confirm', 'ask'].includes(action);
         if (action === 'clear') action = 'cancel';
-        const directGoal = isGoalCommand && action && !['status', 'pause', 'resume', 'cancel', 'clear', 'start'].includes(action) && !action.startsWith('start ');
-        if (directGoal || action === 'start' || action.startsWith('start ')) {
+        if (isGoalCommand && this.state.workPlan && ['active', 'paused', 'blocked'].includes(this.state.workPlan.status) && (allowAllCommand || requireApprovalCommand)) {
+          this.state.workPlan.allowAllTools = allowAllCommand;
+          this.state.session.workPlan = this.state.workPlan;
+          await saveSession(this.state.session);
+          this.pushNotice(allowAllCommand ? 'warn' : 'info', allowAllCommand
+            ? 'All tools are authorized for this work plan only. Use /goal confirm to restore per-tool approvals.'
+            : 'Per-tool approval is required again for this work plan.');
+          return;
+        }
+        const directGoal = isGoalCommand && action && !['status', 'pause', 'resume', 'cancel', 'clear', 'start', 'allow-all', 'confirm', 'ask'].includes(action) && !action.startsWith('start ') && !action.startsWith('allow-all ');
+        if (allowAllCommand || directGoal || action === 'start' || action.startsWith('start ')) {
+          if (allowAllCommand && !goalFromAllowAll && !['active', 'paused', 'blocked'].includes(this.state.workPlan?.status)) {
+            this.pushNotice('info', 'Usage: /goal allow-all <objective>. This grants tools only to the goal started by this command.');
+            return;
+          }
           if (this.state.workPlan && ['active', 'paused', 'blocked'].includes(this.state.workPlan.status)) {
             this.pushNotice('warn', `A work plan is already ${this.state.workPlan.status}. Use /work resume or /work cancel first.`);
             return;
           }
-          const explicitGoal = directGoal ? arg : arg.slice('start'.length).trim();
+          const explicitGoal = allowAllCommand ? goalFromAllowAll : directGoal ? arg : arg.slice('start'.length).trim();
           const previousGoal = [...this.state.messages].reverse().find((message) => message.role === 'user' && message.content && !String(message.content).startsWith('[Compacted') && !String(message.content).startsWith('The work plan is still active') && !String(message.content).startsWith('Subagent update(s)'))?.content;
           const goal = explicitGoal || previousGoal;
           if (!goal) {
             this.pushNotice('info', 'Usage: /work start [goal]. If omitted, I will use the latest user request in this session.');
             return;
           }
-          this.handleSubmittedInput(`Start a durable long-running work plan for this goal: ${goal}\nFirst call manage_work action=create with a concise goal and independently verifiable task list, then execute the tasks in order. Save checkpoints at meaningful milestones and continue until all tasks have evidence-backed verification.`, `Start work plan: ${String(goal).slice(0, 120)}`);
+          this.handleSubmittedInput(`Start a durable long-running work plan for this goal: ${goal}\nFirst call manage_work action=create with a thorough task list and concrete acceptance criteria for every task. For games/apps, include distinct implementation, polish, and actual launch/playtest verification tasks. Build the complete requested experience, run it, test its main flows, inspect quality, fix issues, and iterate. Record concrete test commands or observed playtest outcomes in checkpoints; do not stop at basic file creation or claim success without verification.`, `Start work plan: ${String(goal).slice(0, 120)}`, null, [], allowAllCommand ? 'enabled' : 'offer');
           return;
         }
         if (!this.state.workPlan) {
@@ -812,7 +832,8 @@ export class TuiApp {
         const plan = this.state.workPlan;
         const completed = plan.tasks.filter((task) => task.status === 'completed').length;
         const current = plan.tasks.find((task) => task.status === 'in_progress');
-        this.pushNotice(plan.status === 'active' ? 'info' : 'ok', `Work plan ${plan.status}: ${completed}/${plan.tasks.length} tasks verified · ${current ? `current: ${current.title}` : 'no task in progress'}${plan.latestCheckpoint?.summary ? ` · checkpoint: ${plan.latestCheckpoint.summary}` : ''}. Usage: /work [pause|resume|cancel]`);
+        const approval = plan.allowAllTools ? 'all tools allowed for this goal' : `per-tool approvals (${this.state.config.permissionMode})`;
+        this.pushNotice(plan.status === 'active' ? 'info' : 'ok', `Work plan ${plan.status}: ${completed}/${plan.tasks.length} tasks verified · ${current ? `current: ${current.title}` : 'no task in progress'} · ${approval}${plan.latestCheckpoint?.summary ? ` · checkpoint: ${plan.latestCheckpoint.summary}` : ''}. Use /goal allow-all or /goal confirm; /work [pause|resume|cancel].`);
         return;
       }
 

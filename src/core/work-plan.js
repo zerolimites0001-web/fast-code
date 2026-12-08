@@ -1,6 +1,23 @@
 const TASK_STATUSES = new Set(['queued', 'in_progress', 'completed', 'blocked']);
 const MAX_PLAN_TASKS = 40;
 const MAX_CHECKPOINTS = 30;
+const NON_VERIFICATION_RE = /^(?:none|n\/?a|not run|not tested|no tests?|skip(?:ped)?|unable|could not|couldn't|não|nao|sem teste)\b/i;
+const VERIFICATION_ACTION_RE = /\b(?:run|ran|test(?:ed|ing)?|play(?:ed|test)?|launch(?:ed)?|start(?:ed)?|execut(?:e|ed)|smoke|observ(?:e|ed)|verif(?:y|ied)|check(?:ed)?|exercis(?:e|ed)|rodou|executou|testou|jogou|iniciou|abriu|verificou|validou)\b/i;
+const SUCCESS_RESULT_RE = /\b(?:pass(?:ed)?|green|success(?:ful)?|loaded|rendered|worked|works|working|behaved|expected|confirmed|verified|updated|completed|passed|funciona|funcionou|passou|aprovado|carregou|abriu|correto|esperado|renderizou|jogável|jogavel)\b/i;
+const FAILURE_RESULT_RE = /\b(?:fail(?:ed|s)?|error|broken|crash(?:ed)?|not working|doesn't work|não funciona|nao funciona|falhou|erro|quebrou)\b/i;
+
+function isSuccessfulVerification(value) {
+  const evidence = cleanText(value, 500);
+  return evidence.length >= 16
+    && !NON_VERIFICATION_RE.test(evidence)
+    && !FAILURE_RESULT_RE.test(evidence)
+    && VERIFICATION_ACTION_RE.test(evidence)
+    && SUCCESS_RESULT_RE.test(evidence);
+}
+
+function hasVerificationEvidence(plan) {
+  return plan.latestCheckpoint?.testsRun?.some(isSuccessfulVerification) || false;
+}
 
 function cleanText(value, limit = 4000) {
   return typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -23,6 +40,8 @@ export function applyWorkPlanAction(currentPlan, args = {}) {
     const goal = cleanText(args.goal, 2000);
     const tasks = Array.isArray(args.tasks) ? args.tasks.slice(0, MAX_PLAN_TASKS) : [];
     if (!goal || !tasks.length) return { plan, isError: true, output: 'Creating a work plan requires a goal and at least one task.' };
+    const missingAcceptance = tasks.map((task, index) => cleanText(task?.acceptance, 1000) ? null : cleanText(task?.id, 80) || `task-${index + 1}`).filter(Boolean);
+    if (missingAcceptance.length) return { plan, isError: true, output: `Every work-plan task needs a concrete acceptance criterion. Add acceptance for: ${missingAcceptance.join(', ')}.` };
     plan = {
       id: `mission-${now.toString(36)}`,
       goal,
@@ -59,6 +78,7 @@ export function applyWorkPlanAction(currentPlan, args = {}) {
     if (args.task_status === 'completed' && !evidence) return { plan, isError: true, output: 'A task can only be marked completed with concise verification evidence (for example, test name and result, or observed output).' };
     task.status = args.task_status;
     if (args.note !== undefined) task.notes = cleanText(args.note, 2000);
+    if (args.acceptance !== undefined) task.acceptance = cleanText(args.acceptance, 1000);
     if (evidence) task.evidence = evidence;
     task.updatedAt = now;
     plan.updatedAt = now;
@@ -100,6 +120,15 @@ export function applyWorkPlanAction(currentPlan, args = {}) {
   if (action === 'complete') {
     const unfinished = plan.tasks.filter((task) => task.status !== 'completed');
     if (unfinished.length) return { plan, isError: true, output: `Cannot complete the work plan yet. Unfinished tasks: ${unfinished.map((task) => `${task.id} (${task.status})`).join(', ')}` };
+    if (!hasVerificationEvidence(plan)) {
+      return { plan, isError: true, output: 'Cannot complete the work plan without a checkpoint recording at least one actual verification run or observed smoke/play test. Run the product/tests, inspect the result, then save checkpoint.tests_run with the concrete command or interaction and outcome.' };
+    }
+    const missingAcceptance = plan.tasks.filter((task) => !String(task.acceptance || '').trim());
+    if (missingAcceptance.length) return { plan, isError: true, output: `Cannot complete yet: add concrete acceptance criteria for ${missingAcceptance.map((task) => task.id).join(', ')}.` };
+    const weakEvidence = plan.tasks.filter((task) => !isSuccessfulVerification(task.evidence));
+    if (weakEvidence.length) {
+      return { plan, isError: true, output: `Cannot complete yet: add concrete, observed verification evidence (not just “created” or “done”) for ${weakEvidence.map((task) => task.id).join(', ')}.` };
+    }
     plan.status = 'completed';
     plan.completedAt = now;
     plan.pauseReason = '';
@@ -116,10 +145,19 @@ export function applyWorkPlanAction(currentPlan, args = {}) {
   return { plan, isError: true, output: `Unknown work-plan action: ${action || '(missing)'}` };
 }
 
+export function shouldAutoApproveWorkPlanTools(state) {
+  return (state.workPlan?.status === 'active' && state.workPlan.allowAllTools === true)
+    || state.goalAutoApprovePending === 'enabled';
+}
+
+export function getWorkPlanAgentMode(state) {
+  return state.workPlan?.status === 'active' || Boolean(state.goalAutoApprovePending) ? 'build' : state.agentMode;
+}
+
 export function formatWorkPlanForPrompt(plan) {
   if (!plan) return '';
   const completed = plan.tasks.filter((task) => task.status === 'completed').length;
   const taskLines = plan.tasks.map((task) => `- ${task.id} [${task.status}] ${task.title}${task.acceptance ? ` — Done when: ${task.acceptance}` : ''}${task.evidence ? ` — Evidence: ${task.evidence}` : ''}${task.notes ? ` — Notes: ${task.notes}` : ''}`).join('\n');
   const checkpoint = plan.latestCheckpoint ? `\nLatest checkpoint: ${plan.latestCheckpoint.summary}\nNext steps: ${plan.latestCheckpoint.nextSteps.join('; ') || 'none recorded'}\nFiles changed: ${plan.latestCheckpoint.filesChanged.join(', ') || 'none recorded'}\nTests run: ${plan.latestCheckpoint.testsRun.join('; ') || 'none recorded'}\nBlockers: ${plan.latestCheckpoint.blockers.join('; ') || 'none'}` : '\nNo checkpoint saved yet.';
-  return `DURABLE WORK PLAN (${plan.status}) — ${completed}/${plan.tasks.length} tasks complete\nGoal: ${plan.goal}\n${taskLines}${checkpoint}${plan.pauseReason ? `\nPause reason: ${plan.pauseReason}` : ''}`;
+  return `DURABLE WORK PLAN (${plan.status}) — ${completed}/${plan.tasks.length} tasks complete${plan.allowAllTools ? '\nTool approvals: all tools explicitly authorized for this goal only.' : ''}\nGoal: ${plan.goal}\n${taskLines}${checkpoint}${plan.pauseReason ? `\nPause reason: ${plan.pauseReason}` : ''}`;
 }
