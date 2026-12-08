@@ -5,7 +5,7 @@ export const SLASH_MENU = [
   { cmd: '/new', desc: 'Start a new blank session' },
   { cmd: '/sessions', desc: 'Browse, resume, rename (Ctrl+R) or delete (Ctrl+D) chats' },
   { cmd: '/agents', desc: 'Inspect live subagent sessions and interrupt an agent' },
-  { cmd: '/goal', desc: 'Start or inspect a durable autonomous goal; /goal pause|resume|clear' },
+  { cmd: '/goal', desc: 'Goal controls: /goal allow-all [goal] or /goal confirm' },
   { cmd: '/work', desc: 'Inspect, pause, resume, or cancel a durable long-running work plan' },
   { cmd: '/attach', desc: 'Attach local images: /attach image.png [image2.jpg] -- prompt' },
   { cmd: '/mode', desc: 'Switch Plan / Build mode (or press Tab)' },

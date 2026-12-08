@@ -56,7 +56,7 @@ export function buildHelpModal() {
     ['Esc / Ctrl+C', 'Interrupt the current AI turn and stop its active shell command'],
     ['Enter (busy)', 'Queue another message; it runs after the current turn'],
     ['/agents', 'Inspect live subagent sessions; x interrupts the selected agent'],
-    ['/goal', 'Start or inspect a durable autonomous goal; /goal pause|resume|clear'],
+    ['/goal', 'Start/inspect goals; /goal allow-all [goal] enables tools for this goal only; /goal confirm restores prompts'],
     ['/work', 'Inspect durable long-running work plans; /work pause|resume|cancel'],
     ['Tab', 'Toggle Plan Mode (architect) ↔ Build Mode (implement)'],
     ['Ctrl+K', 'Open Connect Provider Wizard (built-in + custom)'],
