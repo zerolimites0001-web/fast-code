@@ -194,6 +194,27 @@ export function renderSlashPopup(composer, width) {
   return lines;
 }
 
+export function renderPathCompletionPopup(matches, selectedIndex, width) {
+  if (!matches?.length) return [];
+  const boxW = Math.min(width - 2, 76);
+  const innerW = boxW - 4;
+  const maxShow = Math.min(matches.length, 7);
+  const selected = Math.min(Math.max(0, selectedIndex), matches.length - 1);
+  const start = Math.max(0, Math.min(selected - 2, matches.length - maxShow));
+  const shown = matches.slice(start, start + maxShow);
+  const title = matches.length === 1 ? 'Path' : `Paths · Tab cycles ${matches.length} matches`;
+  const lines = [paint(c.border, `╭─ ${paint(c.accent + c.bold, title)} ${'─'.repeat(Math.max(4, boxW - title.length - 5))}╮`)];
+  shown.forEach((match, index) => {
+    const active = start + index === selected;
+    const suffix = match.isDirectory ? '/' : '';
+    const text = `${match.value.endsWith('/') ? match.value.slice(0, -1) : match.value}${suffix}`;
+    const cell = padRightAnsi(truncateAnsi(paint(active ? c.brand + c.bold : c.accent, text), innerW), innerW);
+    lines.push(`${paint(c.border, '│')} ${active ? paint(c.selBg, cell) : cell} ${paint(c.border, '│')}`);
+  });
+  lines.push(paint(c.border, `╰${'─'.repeat(boxW - 2)}╯`));
+  return lines;
+}
+
 export function renderComposerBox({ composer, width, busy, agentMode, queueCount = 0 }) {
   const innerW = Math.max(16, width - 6);
   const raw = composer.text;
