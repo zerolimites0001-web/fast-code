@@ -1,16 +1,34 @@
 // Pure-JS line-level markdown formatter returning styled terminal lines (no stdout side effects).
 import { c, paint } from '../tui/theme.js';
-import { wrapText } from './format.js';
+import { padRightAnsi, visibleLength, wrapText } from './format.js';
 
 export function renderMarkdownLines(text, maxWidth = 80) {
-  const width = Math.max(24, maxWidth);
+  const width = Math.max(12, maxWidth);
   const rawLines = String(text || '').replace(/\r\n/g, '\n').split('\n');
   const out = [];
   let inCode = false;
   let codeLang = '';
 
-  for (const line of rawLines) {
+  for (let lineIndex = 0; lineIndex < rawLines.length; lineIndex++) {
+    const line = rawLines[lineIndex];
     const trimmed = line.trimStart();
+
+    const headerCells = splitTableRow(line);
+    const separatorCells = lineIndex + 1 < rawLines.length ? splitTableRow(rawLines[lineIndex + 1]) : null;
+    if (!inCode && headerCells?.length && isTableSeparator(separatorCells)) {
+      const tableRows = [];
+      let nextLine = lineIndex + 2;
+      while (nextLine < rawLines.length) {
+        const cells = splitTableRow(rawLines[nextLine]);
+        if (!cells || !cells.some((cell) => cell.trim())) break;
+        tableRows.push(cells);
+        nextLine++;
+      }
+      out.push(...renderMarkdownTable(headerCells, tableRows, width));
+      lineIndex = nextLine - 1;
+      continue;
+    }
+
     if (trimmed.startsWith('```')) {
       if (!inCode) {
         inCode = true;
@@ -87,6 +105,131 @@ export function renderMarkdownLines(text, maxWidth = 80) {
   }
 
   return out;
+}
+
+function splitTableRow(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed.includes('|')) return null;
+  const cells = [];
+  let cell = '';
+  let escaped = false;
+  let inCode = false;
+  for (let index = 0; index < trimmed.length; index++) {
+    const char = trimmed[index];
+    if (escaped) {
+      cell += char;
+      escaped = false;
+    } else if (char === '\\') {
+      escaped = true;
+    } else if (char === '`') {
+      inCode = !inCode;
+      cell += char;
+    } else if (char === '|' && !inCode) {
+      cells.push(cell.trim());
+      cell = '';
+    } else {
+      cell += char;
+    }
+  }
+  if (escaped) cell += '\\';
+  cells.push(cell.trim());
+  if (trimmed.startsWith('|')) cells.shift();
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) cells.pop();
+  return cells.length ? cells : null;
+}
+
+function isTableSeparator(cells) {
+  return Boolean(cells?.length && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s/g, ''))));
+}
+
+function wrapTableCell(value, width) {
+  const limit = Math.max(1, width);
+  const words = String(value || '').replace(/<br\s*\/?\s*>/gi, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return [''];
+  const lines = [];
+  let current = '';
+  for (const word of words) {
+    if (visibleLength(current ? `${current} ${word}` : word) <= limit) {
+      current = current ? `${current} ${word}` : word;
+      continue;
+    }
+    if (current) lines.push(current);
+    current = '';
+    let fragment = '';
+    for (const char of word) {
+      if (fragment && visibleLength(fragment + char) > limit) {
+        lines.push(fragment);
+        fragment = char;
+      } else {
+        fragment += char;
+      }
+    }
+    current = fragment;
+  }
+  if (current) lines.push(current);
+  return lines.length ? lines : [''];
+}
+
+function renderMarkdownTable(headers, rows, maxWidth) {
+  const count = Math.max(headers.length, ...rows.map((row) => row.length));
+  const normalizedHeaders = Array.from({ length: count }, (_, index) => headers[index] || `Column ${index + 1}`);
+  const normalizedRows = rows.map((row) => Array.from({ length: count }, (_, index) => row[index] || ''));
+  const naturalWidths = normalizedHeaders.map((header, index) => Math.min(
+    maxWidth,
+    Math.max(visibleLength(header), ...normalizedRows.map((row) => visibleLength(row[index] || '')))
+  ));
+  const minimumWidths = normalizedHeaders.map((header, index) => Math.min(naturalWidths[index], Math.max(3, Math.min(8, visibleLength(header)))));
+  const gap = 2;
+  const totalWidth = (widths) => widths.reduce((sum, width) => sum + width, 0) + gap * (widths.length - 1);
+  const widths = [...naturalWidths];
+
+  while (totalWidth(widths) > maxWidth) {
+    let reduceIndex = -1;
+    for (let index = 0; index < widths.length; index++) {
+      if (widths[index] <= minimumWidths[index]) continue;
+      if (reduceIndex < 0 || widths[index] - minimumWidths[index] > widths[reduceIndex] - minimumWidths[reduceIndex]) reduceIndex = index;
+    }
+    if (reduceIndex < 0) break;
+    widths[reduceIndex]--;
+  }
+
+  if (totalWidth(minimumWidths) > maxWidth) return renderStackedTable(normalizedHeaders, normalizedRows, maxWidth);
+
+  const renderRow = (cells, style) => {
+    const wrapped = cells.map((cell, index) => wrapTableCell(cell, widths[index]));
+    const lineCount = Math.max(...wrapped.map((cellLines) => cellLines.length));
+    const lines = [];
+    for (let lineIndex = 0; lineIndex < lineCount; lineIndex++) {
+      const pieces = wrapped.map((cellLines, index) => {
+        const value = formatInlinePlainAware(cellLines[lineIndex] || '');
+        const styled = style ? paint(style, value) : value;
+        return padRightAnsi(styled, widths[index]);
+      });
+      lines.push(pieces.join(' '.repeat(gap)).trimEnd());
+    }
+    return lines;
+  };
+
+  const lines = renderRow(normalizedHeaders, c.bold + c.accent);
+  lines.push(paint(c.border, widths.map((width) => '─'.repeat(width)).join(' '.repeat(gap))));
+  for (const row of normalizedRows) lines.push(...renderRow(row, null));
+  return lines;
+}
+
+function renderStackedTable(headers, rows, width) {
+  const lines = [];
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
+    if (rowIndex) lines.push('');
+    lines.push(paint(c.accent + c.bold, row[0] || `Item ${rowIndex + 1}`));
+    for (let column = 1; column < headers.length; column++) {
+      const prefix = `  ${headers[column]}: `;
+      const contentWidth = Math.max(12, width - visibleLength(prefix));
+      const wrapped = wrapTableCell(row[column], contentWidth);
+      wrapped.forEach((part, index) => lines.push(`${index === 0 ? prefix : ' '.repeat(visibleLength(prefix))}${formatInlinePlainAware(part)}`));
+    }
+  }
+  return lines;
 }
 
 function formatInlinePlainAware(text) {
