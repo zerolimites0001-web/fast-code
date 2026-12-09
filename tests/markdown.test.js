@@ -30,6 +30,21 @@ test('narrow Markdown tables switch to readable stacked rows without overflowing
   assert.ok(rendered.every((line) => !line.includes('|')));
 });
 
+test('Markdown headings render all levels including H4 without exposing hash markers', () => {
+  const rendered = renderMarkdownLines('# Title\n## Subtitle\n### Section\n#### Subsection\n##### Detail\n###### Note', 64).map(stripAnsi);
+  assert.deepEqual(rendered, ['Title', 'Subtitle', 'Section', ' Subsection', '  Detail', '   Note']);
+  assert.ok(rendered.every((line) => !line.includes('#')));
+});
+
+test('definition lists render terms and descriptions compactly without orphaned colons', () => {
+  const rendered = renderMarkdownLines('6. Definitions\n\nTUI\n: Text User Interface, a terminal-based user interface.\n\nANSI\n: Escape-code conventions for colors and cursor movement.', 48).map(stripAnsi);
+  const joined = rendered.join('\n');
+  assert.match(joined, /TUI — Text User Interface/);
+  assert.match(joined, /ANSI — Escape-code conventions/);
+  assert.ok(rendered.every((line) => !/^\s*:/.test(line)));
+  assert.ok(rendered.every((line) => visibleLength(line) <= 48));
+});
+
 test('ordinary Markdown lists keep their existing numbered and nested bullet formatting', () => {
   const rendered = renderMarkdownLines('1. Item um\n2. Item dois\n   - Subitem', 64).map(stripAnsi);
   assert.deepEqual(rendered, ['1. Item um', '2. Item dois', '   • Subitem']);
