@@ -51,13 +51,26 @@ export function renderMarkdownLines(text, maxWidth = 80) {
       continue;
     }
 
-    if (/^#{1,3}\s+/.test(line)) {
-      const m = line.match(/^(#{1,3})\s+(.*)$/);
+    if (/^#{1,6}\s+/.test(line)) {
+      const m = line.match(/^(#{1,6})\s+(.*)$/);
       const level = m[1].length;
-      const style = level === 1 ? c.bold + c.accentBright : level === 2 ? c.bold + c.accent : c.bold + c.text;
-      for (const w of wrapText(m[2], width)) {
-        out.push(paint(style, formatInlinePlainAware(w)));
+      const style = level === 1 ? c.bold + c.accentBright
+        : level === 2 ? c.bold + c.accent
+          : level === 3 ? c.bold + c.text
+            : level === 4 ? c.bold + c.violet
+              : level === 5 ? c.bold + c.text
+                : c.bold + c.muted;
+      const indent = ' '.repeat(Math.max(0, level - 3));
+      for (const w of wrapText(m[2], width - indent.length)) {
+        out.push(indent + paint(style, formatInlinePlainAware(w)));
       }
+      continue;
+    }
+
+    const definition = parseDefinitionBlock(rawLines, lineIndex);
+    if (!inCode && definition) {
+      out.push(...renderDefinitionBlock(definition.term, definition.definitions, width));
+      lineIndex = definition.lastLine;
       continue;
     }
 
@@ -105,6 +118,43 @@ export function renderMarkdownLines(text, maxWidth = 80) {
   }
 
   return out;
+}
+
+function parseDefinitionBlock(lines, index) {
+  const term = String(lines[index] || '').trim();
+  if (!term || /^[:#>`|*-]/.test(term) || /^\d+\.\s/.test(term) || term.startsWith('```')) return null;
+
+  let next = index + 1;
+  while (next < lines.length && !String(lines[next]).trim()) next++;
+  const definitions = [];
+  while (next < lines.length) {
+    const match = String(lines[next]).match(/^\s*:\s*(.*)$/);
+    if (!match) break;
+    definitions.push(match[1]);
+    next++;
+  }
+  return definitions.length ? { term, definitions, lastLine: next - 1 } : null;
+}
+
+function renderDefinitionBlock(term, definitions, width) {
+  const styledTerm = paint(c.bold + c.accent, formatInlinePlainAware(term));
+  const prefixWidth = visibleLength(term) + 3;
+  const useInlineTerm = prefixWidth < Math.max(12, Math.floor(width * 0.45));
+  const prefix = useInlineTerm ? `${styledTerm}${paint(c.muted, ' — ')}` : '';
+  const indent = useInlineTerm ? ' '.repeat(prefixWidth) : '  ';
+  const descriptionWidth = Math.max(12, width - visibleLength(useInlineTerm ? `${term} — ` : '  '));
+  const lines = [];
+
+  definitions.forEach((definition, index) => {
+    const wrapped = wrapText(definition, descriptionWidth);
+    if (useInlineTerm && index === 0) lines.push(`${prefix}${formatInlinePlainAware(wrapped[0] || '')}`);
+    else {
+      if (!useInlineTerm && index === 0) lines.push(styledTerm);
+      lines.push(`${useInlineTerm ? indent : '  '}${formatInlinePlainAware(wrapped[0] || '')}`);
+    }
+    for (const continuation of wrapped.slice(1)) lines.push(`${indent}${formatInlinePlainAware(continuation)}`);
+  });
+  return lines;
 }
 
 function splitTableRow(line) {
