@@ -1,4 +1,5 @@
 import { saveConfig } from '../storage/config.js';
+import { openBrowser } from '../mcp/oauth.js';
 import { truncateAnsi } from '../utils/format.js';
 import { compositeCenteredModal, renderSelectableList } from './overlay-base.js';
 import { c, paint, SPINNER_COLORS, SPINNER_FRAMES } from './theme.js';
@@ -37,6 +38,14 @@ export class McpModal {
       if (ev.name === 'escape') {
         this.oauthController?.abort(new Error('OAuth login cancelled by user.'));
         this.statusMsg = 'Cancelling OAuth login…';
+        this.app.render();
+      } else if (this.oauthUrl && (ev.name === 'o' || (ev.name === 'text' && ev.text.toLowerCase() === 'o'))) {
+        this.statusMsg = 'Retrying browser launch…';
+        this.app.render();
+        const opened = await openBrowser(this.oauthUrl);
+        this.statusMsg = opened
+          ? 'Browser opened. Finish sign-in there; waiting for the local callback…'
+          : 'Could not open a browser automatically. Use the authorization URL below, then return here.';
         this.app.render();
       }
       return;
@@ -201,7 +210,13 @@ export class McpModal {
         signal: this.oauthController.signal,
         onAuthorizationUrl: (url) => {
           this.oauthUrl = url;
-          this.statusMsg = 'Complete sign-in in your browser. Waiting for the local callback…';
+          this.statusMsg = 'Opening the sign-in page…';
+          this.app.render();
+        },
+        onBrowserLaunchResult: (opened) => {
+          this.statusMsg = opened
+            ? 'Browser opened. Finish sign-in there; waiting for the local callback…'
+            : 'Could not open a browser automatically. Press O to retry or use the URL below.';
           this.app.render();
         },
       });
@@ -233,11 +248,11 @@ export class McpModal {
       lines.push(...wrapText(this.statusMsg, innerW - 4).map((line) => `  ${paint(c.text, line)}`));
       if (this.oauthUrl) {
         lines.push('');
-        lines.push(paint(c.accent + c.bold, 'Authorization URL (open manually if browser did not launch):'));
+        lines.push(paint(c.accent + c.bold, 'Authorization URL (fallback):'));
         lines.push(...wrapText(this.oauthUrl, innerW - 4).map((line) => `  ${paint(c.muted, line)}`));
       }
       lines.push('');
-      lines.push(paint(c.muted, 'Esc cancels the login. OAuth tokens are stored in the local config with restricted file permissions.'));
+      lines.push(paint(c.muted, 'O retries browser launch · Esc cancels · tokens stay in the local config.'));
     } else if (this.step === 'form') {
       lines.push(paint(c.accent + c.bold, this.editingId ? `Edit MCP: ${this.editingId}` : 'Add MCP Server (with or without token)'));
       lines.push('');
