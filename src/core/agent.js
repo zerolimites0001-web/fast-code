@@ -8,6 +8,7 @@ import { managePermanentMemory } from './memory-store.js';
 import { createSessionRecord, saveSession } from '../storage/sessions.js';
 import { authorizeTool, executeTool, getActiveToolDefinitions, isToolAllowedInMode } from '../tools/index.js';
 import { formatTokens } from '../utils/format.js';
+import { formatDateTimeContext } from '../utils/date-time.js';
 import { buildSystemPrompt, refreshProjectContext } from './memory.js';
 import { getActiveThinking } from '../providers/thinking.js';
 
@@ -214,6 +215,7 @@ async function runSingleSubagent(parentState, task, signal, hooks, record) {
   const subThinking = getActiveThinking(parentState.config, provider, model, meta);
   const systemPrompt = [
     `You are a focused subagent (${role}) spawned by fast-code in ${parentState.cwd}.`,
+    `Current date and time (live system clock): ${formatDateTimeContext()}. Use this as authoritative context for dates and relative-time questions.`,
     'Complete the assigned subtask accurately using available tools and return a concise, factual summary.',
     parentState.systemMd ? `\nOPERATOR SYSTEM INSTRUCTIONS:\n${parentState.systemMd.content}` : '',
     parentState.memoryFiles?.length

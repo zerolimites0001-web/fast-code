@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { formatDateTimeContext } from '../utils/date-time.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -124,9 +125,10 @@ export async function refreshProjectContext(state) {
   return state;
 }
 
-export function buildSystemPrompt({ cwd, memoryFiles = [], systemMd, gitInfo, model, provider, agentMode = 'build', mcpTools = [] }) {
+export function buildSystemPrompt({ cwd, memoryFiles = [], systemMd, gitInfo, model, provider, agentMode = 'build', mcpTools = [], now = new Date(), timeZone }) {
   const parts = [
     `You are fast-code, an expert terminal coding agent running in ${cwd}.`,
+    `Current date and time (live system clock): ${formatDateTimeContext(now, timeZone)}. Use this as authoritative context for dates and relative-time questions; if exact current time matters later, check the OS clock again.`,
     `Active runtime: Node.js ${process.version} on ${process.platform} (${process.arch}). Active model: ${provider.label} / ${model}.`,
   ];
 
