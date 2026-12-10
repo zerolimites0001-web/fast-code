@@ -83,20 +83,53 @@ async function registerClient(registrationEndpoint, redirectUri, serverConfig) {
   return client;
 }
 
-function openBrowser(url) {
-  let command;
-  let args;
-  if (process.platform === 'darwin') { command = 'open'; args = [url]; }
-  else if (process.platform === 'win32') { command = 'cmd'; args = ['/c', 'start', '', url]; }
-  else { command = 'xdg-open'; args = [url]; }
-  try {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore' });
-    child.on('error', () => {});
-    child.unref();
-    return true;
-  } catch {
-    return false;
+export function getBrowserOpenCommands(url, platform = process.platform, env = process.env) {
+  const android = Boolean(env.ANDROID_ROOT || env.ANDROID_DATA || env.TERMUX_VERSION || /\/com\.termux\//.test(env.PREFIX || ''));
+  const commands = [];
+  if (android) {
+    commands.push(['termux-open-url', [url]], ['am', ['start', '-a', 'android.intent.action.VIEW', '-d', url]]);
   }
+  if (platform === 'darwin') commands.push(['open', [url]]);
+  else if (platform === 'win32') commands.push(['cmd', ['/c', 'start', '', url]]);
+  else commands.push(['xdg-open', [url]], ['gio', ['open', url]]);
+  return commands;
+}
+
+async function tryOpenWith(command, args, spawnImpl, detached) {
+  return new Promise((resolve) => {
+    let child;
+    let spawned = false;
+    let settled = false;
+    let launchTimer;
+    const finish = (opened) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(launchTimer);
+      if (opened) child?.unref?.();
+      resolve(opened);
+    };
+    try {
+      child = spawnImpl(command, args, { detached, stdio: 'ignore' });
+      child.once('error', () => finish(false));
+      child.once('spawn', () => {
+        spawned = true;
+        // Some platform launchers stay alive while the browser starts. A
+        // successful spawn that remains alive briefly counts as accepted.
+        launchTimer = setTimeout(() => finish(true), 1200);
+      });
+      child.once('close', (code) => finish(spawned && code === 0));
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+export async function openBrowser(url, { platform = process.platform, env = process.env, spawnImpl = spawn } = {}) {
+  const android = Boolean(env.ANDROID_ROOT || env.ANDROID_DATA || env.TERMUX_VERSION || /\/com\.termux\//.test(env.PREFIX || ''));
+  for (const [command, args] of getBrowserOpenCommands(url, platform, env)) {
+    if (await tryOpenWith(command, args, spawnImpl, !android)) return true;
+  }
+  return false;
 }
 
 function startCallbackServer(expectedState, signal) {
@@ -143,7 +176,7 @@ function startCallbackServer(expectedState, signal) {
   };
 }
 
-export async function authorizeMcpServer(serverConfig, { signal, onAuthorizationUrl, launchBrowser = true } = {}) {
+export async function authorizeMcpServer(serverConfig, { signal, onAuthorizationUrl, onBrowserLaunchResult, launchBrowser = true } = {}) {
   if (!serverConfig?.url) throw new Error('OAuth login requires an HTTP MCP server URL.');
   const metadata = await discoverMetadata(serverConfig);
   const state = base64url(randomBytes(24));
@@ -181,8 +214,12 @@ export async function authorizeMcpServer(serverConfig, { signal, onAuthorization
     const resource = metadata.resource.resource || serverConfig.url;
     authorizationUrl.searchParams.set('resource', resource);
 
-    onAuthorizationUrl?.(authorizationUrl.toString());
-    if (launchBrowser) openBrowser(authorizationUrl.toString());
+    const authorizationUrlText = authorizationUrl.toString();
+    onAuthorizationUrl?.(authorizationUrlText);
+    if (launchBrowser) {
+      const opened = await openBrowser(authorizationUrlText);
+      onBrowserLaunchResult?.(opened);
+    }
     let timeout;
     const timeoutPromise = new Promise((_, reject) => {
       timeout = setTimeout(() => {

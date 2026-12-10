@@ -1,11 +1,55 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { authorizeMcpServer } from '../src/mcp/oauth.js';
+import { authorizeMcpServer, getBrowserOpenCommands, openBrowser } from '../src/mcp/oauth.js';
+import { EventEmitter } from 'node:events';
 import { HttpMcpClient } from '../src/mcp/client.js';
 
 function response(body, status = 200, headers = {}) {
   return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers });
 }
+
+test('Android/Termux OAuth browser launch prefers native URL intents with desktop fallbacks', () => {
+  const commands = getBrowserOpenCommands('https://login.example/authorize', 'linux', {
+    TERMUX_VERSION: '0.118', PREFIX: '/data/data/com.termux/files/usr',
+  });
+  assert.deepEqual(commands.slice(0, 2), [
+    ['termux-open-url', ['https://login.example/authorize']],
+    ['am', ['start', '-a', 'android.intent.action.VIEW', '-d', 'https://login.example/authorize']],
+  ]);
+  assert.ok(commands.some(([command]) => command === 'xdg-open'));
+});
+
+test('OAuth browser launcher falls back after a missing Termux opener and reports real launch failure', async () => {
+  const attempted = [];
+  const spawnImpl = (command) => {
+    attempted.push(command);
+    const child = new EventEmitter();
+    child.unref = () => {};
+    process.nextTick(() => {
+      if (command === 'termux-open-url') child.emit('error', Object.assign(new Error('missing'), { code: 'ENOENT' }));
+      else {
+        child.emit('spawn');
+        child.emit('close', 0);
+      }
+    });
+    return child;
+  };
+  const opened = await openBrowser('https://login.example/authorize', {
+    platform: 'linux', env: { TERMUX_VERSION: 'test' }, spawnImpl,
+  });
+  assert.equal(opened, true);
+  assert.deepEqual(attempted, ['termux-open-url', 'am']);
+
+  const failed = await openBrowser('https://login.example/authorize', {
+    platform: 'linux', env: { TERMUX_VERSION: 'test' },
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      process.nextTick(() => child.emit('error', new Error('not installed')));
+      return child;
+    },
+  });
+  assert.equal(failed, false);
+});
 
 test('HTTP MCP OAuth uses discovery, dynamic registration, PKCE callback and token exchange', async () => {
   const originalFetch = globalThis.fetch;
