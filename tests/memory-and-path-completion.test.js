@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { managePermanentMemory, resolveMemoryFile } from '../src/core/memory-store.js';
+import { loadProjectMemory, loadSystemMd } from '../src/core/memory.js';
 import { findPathCompletions } from '../src/tui/path-completion.js';
 import { getActiveToolDefinitions } from '../src/tools/index.js';
 
@@ -20,6 +21,7 @@ async function temporaryProject(run) {
 test('permanent memory creates a structured template and supports topic-scoped incremental edits', async () => {
   await temporaryProject(async (root) => {
     const memoryPath = await resolveMemoryFile(root);
+    assert.equal(memoryPath, path.join(root, '.fast-code', 'MEMORY.md'));
     await managePermanentMemory(root, { action: 'read' });
     const initial = await fs.readFile(memoryPath, 'utf8');
     assert.match(initial, /^# Permanent Memory/m);
@@ -36,6 +38,35 @@ test('permanent memory creates a structured template and supports topic-scoped i
     result = await managePermanentMemory(root, { action: 'remove', topic: 'architecture', old_entry: 'Provider adapters support user image attachments.' });
     assert.equal(result.isError, false);
     assert.match(await fs.readFile(memoryPath, 'utf8'), /## Architecture\n- \(add verified, reusable facts here\)/);
+  });
+});
+
+test('legacy root MEMORY.md remains editable when present', async () => {
+  await temporaryProject(async (root) => {
+    const legacyPath = path.join(root, 'MEMORY.md');
+    await fs.writeFile(legacyPath, '# Permanent Memory\n\n## Commands and Workflows\n- Existing note.\n');
+    assert.equal(await resolveMemoryFile(root), legacyPath);
+    const result = await managePermanentMemory(root, { action: 'add', topic: 'commands', entry: 'New note.' });
+    assert.equal(result.isError, false);
+    assert.match(await fs.readFile(legacyPath, 'utf8'), /New note/);
+  });
+});
+
+test('hidden project memory files are loaded and hidden SYSTEM.md takes precedence', async () => {
+  await temporaryProject(async (root) => {
+    const hiddenDir = path.join(root, '.fast-code');
+    await fs.mkdir(hiddenDir);
+    await fs.writeFile(path.join(hiddenDir, 'MEMORY.md'), '# Durable memory\n- Keep user preferences in memory.\n');
+    await fs.writeFile(path.join(hiddenDir, 'AGENTS.md'), 'Use project-specific instructions.\n');
+    await fs.writeFile(path.join(root, 'SYSTEM.md'), 'legacy system prompt');
+    await fs.writeFile(path.join(hiddenDir, 'SYSTEM.md'), 'hidden system prompt');
+
+    const files = await loadProjectMemory(root);
+    assert.ok(files.some((file) => file.path === path.join(hiddenDir, 'MEMORY.md')));
+    assert.ok(files.some((file) => file.path === path.join(hiddenDir, 'AGENTS.md')));
+    const system = await loadSystemMd(root);
+    assert.equal(system.path, path.join(hiddenDir, 'SYSTEM.md'));
+    assert.match(system.content, /hidden system prompt/);
   });
 });
 

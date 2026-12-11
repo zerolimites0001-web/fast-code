@@ -4,8 +4,18 @@ import { McpManager, normalizeMcpToolResult } from '../src/mcp/manager.js';
 import { streamOpenAI } from '../src/providers/openai.js';
 import { streamAnthropic } from '../src/providers/anthropic.js';
 import { streamGoogle } from '../src/providers/google.js';
+import { formatAttachedImageContext } from '../src/core/agent.js';
 
 const png = Buffer.from('tiny screenshot').toString('base64');
+
+test('image attachment prompts identify already-supplied images and discourage rereading them', () => {
+  const text = formatAttachedImageContext('What is in this picture?', [{ name: 'photo.png' }, {}]);
+  assert.match(text, /^What is in this picture\?/);
+  assert.match(text, /photo\.png, image 2/);
+  assert.match(text, /already included visually/);
+  assert.match(text, /do not reread the same files/);
+  assert.equal(formatAttachedImageContext('No image', []), 'No image');
+});
 
 async function captureRequest(run, responseBody) {
   const originalFetch = globalThis.fetch;

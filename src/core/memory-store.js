@@ -35,16 +35,21 @@ export async function resolveMemoryFile(cwd) {
 
   dir = path.resolve(cwd);
   while (true) {
-    const candidate = path.join(dir, 'MEMORY.md');
+    const hiddenCandidate = path.join(dir, '.fast-code', 'MEMORY.md');
     try {
-      if (isMemoryFileName(path.basename(candidate)) && (await fs.stat(candidate)).isFile()) return candidate;
+      if ((await fs.stat(hiddenCandidate)).isFile()) return hiddenCandidate;
+    } catch {}
+
+    const legacyCandidate = path.join(dir, 'MEMORY.md');
+    try {
+      if (isMemoryFileName(path.basename(legacyCandidate)) && (await fs.stat(legacyCandidate)).isFile()) return legacyCandidate;
     } catch {}
     if (dir === repoRoot) break;
     const parent = path.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return path.join(repoRoot, 'MEMORY.md');
+  return path.join(repoRoot, '.fast-code', 'MEMORY.md');
 }
 
 async function ensureMemoryFile(filePath) {

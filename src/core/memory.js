@@ -7,8 +7,8 @@ import { formatDateTimeContext } from '../utils/date-time.js';
 
 const execFileAsync = promisify(execFile);
 
-const MEMORY_FILENAMES = ['AGENTS.md', 'CLAUDE.md', 'MEMORY.md', '.fast-code.md', '.fast-code/AGENTS.md'];
-const SYSTEM_FILENAMES = ['SYSTEM.md', '.fast-code/SYSTEM.md'];
+const MEMORY_FILENAMES = ['AGENTS.md', 'CLAUDE.md', 'MEMORY.md', '.fast-code.md', '.fast-code/AGENTS.md', '.fast-code/MEMORY.md'];
+const SYSTEM_FILENAMES = ['.fast-code/SYSTEM.md', 'SYSTEM.md'];
 
 // Instruction files are never truncated: the whole file is sent to the model.
 async function readIfExists(full) {
@@ -27,11 +27,13 @@ export async function loadProjectMemory(cwd) {
 
   // Global instructions first, then ancestors from the filesystem root down to
   // the working directory so the closest file has the final word.
-  const globalFile = path.join(os.homedir(), '.fast-code', 'AGENTS.md');
-  const globalItem = await readIfExists(globalFile);
-  if (globalItem) {
-    seen.add(globalFile);
-    found.push({ name: '~/.fast-code/AGENTS.md', path: globalFile, ...globalItem });
+  for (const name of ['AGENTS.md', 'MEMORY.md']) {
+    const globalFile = path.join(os.homedir(), '.fast-code', name);
+    const globalItem = await readIfExists(globalFile);
+    if (globalItem) {
+      seen.add(globalFile);
+      found.push({ name: `~/.fast-code/${name}`, path: globalFile, ...globalItem });
+    }
   }
 
   const dirs = [];
@@ -128,6 +130,7 @@ export async function refreshProjectContext(state) {
 export function buildSystemPrompt({ cwd, memoryFiles = [], systemMd, gitInfo, model, provider, agentMode = 'build', mcpTools = [], now = new Date(), timeZone }) {
   const parts = [
     `You are fast-code, an expert terminal coding agent running in ${cwd}.`,
+    `Current project working directory (absolute path): ${path.resolve(cwd)}. Resolve relative file paths and shell commands from this directory unless the user explicitly asks for another location.`,
     `Current date and time (live system clock): ${formatDateTimeContext(now, timeZone)}. Use this as authoritative context for dates and relative-time questions; if exact current time matters later, check the OS clock again.`,
     `Active runtime: Node.js ${process.version} on ${process.platform} (${process.arch}). Active model: ${provider.label} / ${model}.`,
   ];
@@ -149,7 +152,9 @@ export function buildSystemPrompt({ cwd, memoryFiles = [], systemMd, gitInfo, mo
     '- Inspect target files with `read_file` (use `offset`/`limit` for large files) before editing.',
     '- Prefer surgical edits with `edit_file` over full rewrites with `write_file`.',
     '- You have `read_image` and `read_gif` for visual inspection, `spawn_agents` for parallel sub-tasks, and MCP web search/fetch tools when external info is needed.',
-    '- Always verify changes when requested and report only exact observed file paths and tool outputs.'
+    '- Always verify changes when requested and report only exact observed file paths and tool outputs.',
+    '- At the start of every user turn, search/review the current project and global memory already included in this prompt; if memory is missing or may have changed, use manage_memory with action=read before deciding. Re-read memory before editing it.',
+    '- Images sent with /attach are already included visually in that user message. Inspect those attached pixels directly; do not call read_image/read_gif on the same files again unless the visual payload is missing or more metadata is explicitly needed.'
   );
 
   parts.push('');

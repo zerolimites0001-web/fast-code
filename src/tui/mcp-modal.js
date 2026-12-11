@@ -1,6 +1,6 @@
 import { saveConfig } from '../storage/config.js';
 import { openBrowser } from '../mcp/oauth.js';
-import { truncateAnsi } from '../utils/format.js';
+import { terminalLink, truncateAnsi } from '../utils/format.js';
 import { compositeCenteredModal, renderSelectableList } from './overlay-base.js';
 import { c, paint, SPINNER_COLORS, SPINNER_FRAMES } from './theme.js';
 
@@ -248,6 +248,7 @@ export class McpModal {
       lines.push(...wrapText(this.statusMsg, innerW - 4).map((line) => `  ${paint(c.text, line)}`));
       if (this.oauthUrl) {
         lines.push('');
+        lines.push(paint(c.accent + c.underline, terminalLink('Open authorization page ↗', this.oauthUrl)));
         lines.push(paint(c.accent + c.bold, 'Authorization URL (fallback):'));
         lines.push(...wrapText(this.oauthUrl, innerW - 4).map((line) => `  ${paint(c.muted, line)}`));
       }

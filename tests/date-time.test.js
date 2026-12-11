@@ -20,6 +20,9 @@ test('main agent prompt includes the injected live date and time and freshness g
   });
   assert.match(prompt, /Current date and time \(live system clock\): Monday, 2026-12-07 12:04:05 America\/Fortaleza \(UTC-03:00\); UTC 2026-12-07T15:04:05\.000Z/);
   assert.match(prompt, /if exact current time matters later, check the OS clock again/);
+  assert.match(prompt, /Current project working directory \(absolute path\): \/workspace/);
+  assert.match(prompt, /search\/review the current project and global memory already included/);
+  assert.match(prompt, /do not call read_image\/read_gif on the same files again/);
 });
 
 test('legacy agent prompt also receives the current date and time', () => {

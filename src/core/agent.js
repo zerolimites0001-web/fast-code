@@ -15,6 +15,12 @@ import { getActiveThinking } from '../providers/thinking.js';
 const MAX_LONG_RUN_MS = 12 * 60 * 60 * 1000;
 const AUTO_COMPACT_RATIO = 0.72;
 
+export function formatAttachedImageContext(userText, attachments = []) {
+  if (!attachments.length) return String(userText || '');
+  const names = attachments.map((attachment, index) => attachment?.name || `image ${index + 1}`);
+  return `${userText}\n\n[Attached images already included visually with this message: ${names.join(', ')}. Inspect these existing attachments directly; do not reread the same files with read_image/read_gif.]`;
+}
+
 export function repairInterruptedToolCalls(messages = []) {
   for (let index = 0; index < messages.length; index++) {
     const assistant = messages[index];
@@ -359,7 +365,11 @@ export async function runAgentTurn(state, userText, hooks = {}) {
     state.workPlan.runCount = (state.workPlan.runCount || 0) + 1;
     state.workPlan.lastRunStartedAt = state.runStartedAt;
   }
-  state.messages.push({ role: 'user', content: userText, ...(hooks.attachments?.length ? { attachments: hooks.attachments } : {}) });
+  state.messages.push({
+    role: 'user',
+    content: formatAttachedImageContext(userText, hooks.attachments),
+    ...(hooks.attachments?.length ? { attachments: hooks.attachments } : {}),
+  });
   drainSubagentInbox(state);
   state.session.messages = state.messages;
   state.session.providerId = state.provider.id;
@@ -414,7 +424,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
       const providerOptions = listAllProviders(state.config).map((provider) => `${provider.id} (${provider.label})`).join(', ');
       systemPrompt += `\n\nSubagent orchestration: available provider IDs are ${providerOptions}. Use configure_subagents to set a session default or one-batch temporary provider/model; spawn_agents task fields provider_id/model are per-task overrides. Spawned agents have separate message histories. Background commands return job IDs; use wait_command/command_status/stop_command. Use wait_agents to pause; notify_parent with urgent=true interrupts this response and wakes you with the message.`;
       if (state.subagentProfile) systemPrompt += `\nCurrent subagent default: ${state.subagentProfile.providerId} / ${state.subagentProfile.model}.`;
-      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria. For any game, app, or user-facing UI, create distinct implementation, polish, and run/playtest verification tasks; do not stop after producing a minimal artifact or merely compiling. Launch the actual product, exercise primary user flows and controls, inspect the result, fix issues, and iterate on quality. Save exact commands and observed outcomes in a checkpoint before completion. If launch/testing is blocked, pause and report the blocker rather than claiming success.\n\nPermanent memory: MEMORY.md is the structured, cross-session repository memory. When you discover verified, durable architecture, commands, conventions, decisions, explicit user preferences, or recurring pitfalls that will help future tasks, autonomously use manage_memory to add or update a concise note under the matching topic. Read and deduplicate before adding; correct stale notes and remove obsolete ones. Never save secrets, credentials, private data, or temporary task chatter. Keep this memory small and factual.';
+      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria. For any game, app, or user-facing UI, create distinct implementation, polish, and run/playtest verification tasks; do not stop after producing a minimal artifact or merely compiling. Launch the actual product, exercise primary user flows and controls, inspect the result, fix issues, and iterate on quality. Save exact commands and observed outcomes in a checkpoint before completion. If launch/testing is blocked, pause and report the blocker rather than claiming success.\n\nPermanent memory: .fast-code/MEMORY.md is the structured, cross-session repository memory (with ~/.fast-code/MEMORY.md for global notes). Current memory files are reloaded from disk at the start of every user turn; always search/review those injected notes before answering or acting, and call manage_memory(action=read) if relevant memory is missing or may have changed. When you discover verified, durable architecture, commands, conventions, decisions, explicit user preferences, or recurring pitfalls that will help future tasks, autonomously use manage_memory to add or update a concise note under the matching topic. Read and deduplicate before adding; correct stale notes and remove obsolete ones. Never save secrets, credentials, private data, or temporary task chatter. Keep this memory small and factual.';
       if (state.workPlan && ['active', 'paused', 'blocked'].includes(state.workPlan.status)) systemPrompt += `\n\n${formatWorkPlanForPrompt(state.workPlan)}`;
 
       const activeThinking = getActiveThinking(state.config, state.provider, state.model, state.meta);

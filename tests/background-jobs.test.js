@@ -1,12 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import os from 'node:os';
 import { BackgroundJobManager } from '../src/tools/jobs.js';
 import { getActiveToolDefinitions } from '../src/tools/index.js';
 
 test('background command jobs start, retain output, and can be waited on', async () => {
   const manager = new BackgroundJobManager();
-  const started = manager.start({ command: 'printf background-ok', cwd: os.homedir() });
+  const started = manager.start({ command: 'printf background-ok', cwd: process.cwd() });
   assert.match(started.output, new RegExp(started.jobId));
   const result = await manager.wait(started.jobId, 5000);
   assert.equal(result.isError, false);
@@ -14,9 +13,17 @@ test('background command jobs start, retain output, and can be waited on', async
   assert.equal(result.job.status, 'completed');
 });
 
+test('background shell commands default to the process working directory', async () => {
+  const manager = new BackgroundJobManager();
+  const started = manager.start({ command: 'pwd' });
+  const result = await manager.wait(started.jobId, 5000);
+  assert.equal(result.isError, false);
+  assert.ok(result.output.includes(process.cwd()));
+});
+
 test('background jobs are visible to the main agent but isolated between subagents', async () => {
   const manager = new BackgroundJobManager();
-  const started = manager.start({ command: 'printf private', cwd: os.homedir(), owner: 'agent-a' });
+  const started = manager.start({ command: 'printf private', cwd: process.cwd(), owner: 'agent-a' });
   assert.equal(manager.status(started.jobId, 'agent-b'), null);
   assert.equal(manager.stop(started.jobId, 'agent-b').isError, true);
   assert.equal(manager.status(started.jobId, 'main').owner, 'agent-a');

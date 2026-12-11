@@ -1,7 +1,6 @@
 import { toolBash } from './bash.js';
 import { toolEdit, toolGlob, toolGrep, toolLs, toolRead, toolWrite, resolveSafePath } from './fs.js';
 import { toolReadGif, toolReadImage } from './media.js';
-import os from 'node:os';
 
 export const BUILTIN_TOOLS = [
   {
@@ -94,7 +93,7 @@ export const BUILTIN_TOOLS = [
       type: 'object',
       properties: {
         command: { type: 'string', description: 'Shell command to execute' },
-        cwd: { type: 'string', description: 'Optional working directory, relative paths resolve from the project; defaults to the user home directory' },
+        cwd: { type: 'string', description: 'Optional working directory; relative paths resolve from the project and the default is the current project directory' },
         timeout_ms: { type: 'integer', description: 'Timeout in ms (default 60000, max 21600000 / 6 hours)' },
         background: { type: 'boolean', description: 'Start this command in the background and return a job ID immediately' },
       },
@@ -135,7 +134,7 @@ export const BUILTIN_TOOLS = [
   },
   {
     name: 'manage_memory',
-    description: 'Read or maintain the repository’s permanent MEMORY.md. Use concise, verified, reusable facts only; choose a predefined topic, deduplicate notes, update stale facts, and never store secrets or temporary task chatter. This bounded tool can autonomously edit only the nearest repository MEMORY.md; it cannot choose an arbitrary path.',
+    description: 'Read or maintain the repository’s permanent .fast-code/MEMORY.md (legacy root MEMORY.md is supported). Use concise, verified, reusable facts only; choose a predefined topic, deduplicate notes, update stale facts, and never store secrets or temporary task chatter. This bounded tool can edit only the nearest project memory file; it cannot choose an arbitrary path.',
     readOnly: false,
     noSubagent: true,
     parameters: {
@@ -323,7 +322,7 @@ export function needsPermission(toolName, permissionMode, sessionAllowed) {
   if (permissionMode === 'strict') {
     return true;
   }
-  // The user explicitly enabled persistent memory; the tool can only edit bounded sections in MEMORY.md.
+  // The user explicitly enabled persistent memory; edits are confined to structured .fast-code/MEMORY.md.
   if (toolName === 'manage_memory') return false;
   // MCP tools & read-only tools are auto-approved in ask/auto-edit unless strict mode
   if (!def || def.readOnly) return false;
@@ -375,7 +374,7 @@ export async function executeTool(name, args, ctx) {
       case 'bash':
         if (args.background) {
           if (!backgroundJobs) return { output: 'Background command manager is unavailable.', isError: true };
-          const execCwd = args.cwd ? resolveSafePath(cwd, args.cwd) : os.homedir();
+          const execCwd = args.cwd ? resolveSafePath(cwd, args.cwd) : cwd;
           return backgroundJobs.start({ command: args.command, cwd: execCwd, timeoutMs: args.timeout_ms, owner });
         }
         return await toolBash(args, cwd, { signal });
