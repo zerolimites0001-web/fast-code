@@ -10,7 +10,10 @@ package-lock.json
 *.key
 
 # Local config / sessions / caches
-.fast-code/
+.fast-code/*
+!.fast-code/MEMORY.md
+!.fast-code/AGENTS.md
+!.fast-code/SYSTEM.md
 *.log
 logs/
 tmp/

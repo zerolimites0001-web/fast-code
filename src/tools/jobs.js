@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import os from 'node:os';
 import { resolveSafePath } from './fs.js';
 
 const MAX_JOB_OUTPUT = 300_000;
@@ -22,7 +21,7 @@ export class BackgroundJobManager {
 
   start({ command, cwd, timeoutMs = 300_000, owner = 'main', onUpdate } = {}) {
     if (!command) throw new Error('command is required');
-    const safeCwd = resolveSafePath(os.homedir(), cwd || os.homedir());
+    const safeCwd = resolveSafePath(process.cwd(), cwd || process.cwd());
     const effectiveTimeout = Math.min(MAX_JOB_TIMEOUT_MS, Math.max(1000, Number(timeoutMs) || 300_000));
     const id = `cmd-${Date.now().toString(36)}-${(nextJobId++).toString(36)}`;
     const job = {

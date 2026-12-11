@@ -14,9 +14,9 @@ export function toolBash(args, cwd, { signal } = {}) {
   const command = args.command;
   if (!command) throw new Error('command is required');
 
-  // Keep the shell's default directory independent from the project selected for file tools.
-  // A caller can still explicitly run inside the workspace with cwd: "." or another path.
-  const execCwd = args.cwd ? resolveSafePath(cwd, args.cwd) : os.homedir();
+  // Default shell commands to the active project directory, matching file tools.
+  // A caller can still explicitly choose another workspace-relative directory.
+  const execCwd = args.cwd ? resolveSafePath(cwd, args.cwd) : cwd;
   const timeoutMs = Math.min(Number(args.timeout_ms) || 60_000, 300_000);
 
   return new Promise((resolve, reject) => {

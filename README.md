@@ -52,11 +52,11 @@ Most agent CLIs drag in hundreds of megabytes of dependencies and take a second 
 | 🧭 | **models.dev providers** | The Connect wizard discovers supported provider endpoints and model defaults from the live models.dev catalog, with a manual refresh and search. |
 | 💾 | **Persistent sessions** | Auto-save, list, resume, and delete conversations per working directory. |
 | 🏁 | **Long-running goals** | Codex-inspired `/goal` objective runner backed by a durable task ledger, evidence-gated completion, milestone checkpoints, automatic context compaction, crash recovery, unbounded cycles, and a 12-hour per-run safety window. |
-| 🧠 | **Permanent memory** | Structured repository `MEMORY.md` with topic-scoped read/add/replace/remove operations for durable, verified notes. |
+| 🧠 | **Permanent memory** | Structured `.fast-code/MEMORY.md` with topic-scoped read/add/replace/remove operations, loaded from disk for every turn. |
 | 🖼️ | **Image prompts** | Attach one or more local images with `/attach image.png [another.jpg] -- prompt`, with provider-native vision payloads. |
 | 🧰 | **Background command jobs** | Run approved shell commands for up to six hours; inspect, wait, and stop them without blocking the agent. |
 | 🎯 | **Modes & permissions** | Plan/Build agent modes; `ask`, `auto-edit`, and `yolo` permission levels. |
-| 📝 | **Project memory** | `SYSTEM.md` becomes the operator system prompt; `AGENTS.md` / `CLAUDE.md` are layered as project memory. Everything is unlimited and reloaded on every turn. |
+| 📝 | **Project memory** | `.fast-code/SYSTEM.md`, `.fast-code/AGENTS.md`, and `.fast-code/MEMORY.md` keep agent files out of the project root; legacy root files remain readable. Instructions reload every turn. |
 | 🧵 | **Compact conversations** | `/compact` summarizes long sessions so you do not blow the context window. |
 | 🧩 | **Custom model IDs** | Register any model ID per provider, with auto-fetched metadata or manual context/output values. |
 | 🧠 | **Thinking levels** | `/thinking` opens a wizard with the model's real levels (Anthropic budgets, Gemini budgets, OpenAI effort). |
@@ -152,7 +152,7 @@ fc --base-url http://localhost:11434/v1 --model qwen2.5-coder:14b
 
 For substantial tasks, ask fast-code to break the goal into verifiable milestones and keep working until the plan is verified. It saves task state and checkpoints in the session and periodically compacts older conversation history. Agent and subagent model/tool loops have no cycle-count limit. A `/goal` run has a 12-hour safety window; at the end it saves a checkpoint and returns control so you can inspect progress, then explicitly authorize another run with `/goal resume`. `/goal <objective>` starts a durable plan; `/goal` inspects progress; `/goal pause`, `/goal resume`, and `/goal clear` control it. To avoid repeated per-tool prompts for one goal, enter `/goal allow-all <objective>` at launch, run `/goal allow-all` on an existing plan, or press `[g] All tools for this goal` in a permission prompt; this scoped approval is saved with the plan, not applied globally. `/goal confirm` restores normal prompts. Plan completion also requires concrete acceptance criteria for every task, successful task evidence, and a checkpoint with a real test/run/playtest result. `/work start [goal]` and `/work [pause|resume|cancel]` are aliases. Shell commands still follow the configured permission mode; background jobs default to five minutes and can be allowed up to six hours.
 
-Use `/attach image.png [another.jpg] -- describe what you want` to include one or more local images in a prompt. `Tab` completes slash commands and filesystem paths; directories retain a trailing `/`. `MEMORY.md` is loaded as repository context. The agent can use `manage_memory` to read, add, replace, or remove concise, verified notes by topic; it avoids storing secrets.
+Use `/attach image.png [another.jpg] -- describe what you want` to include one or more local images in a prompt. Attached images are sent directly to the model so it won't redundantly reread the same files. `Tab` completes slash commands and filesystem paths; directories retain a trailing `/`. Project and global `MEMORY.md` files are refreshed and reviewed for every turn. The agent can use `manage_memory` to read, add, replace, or remove concise, verified notes by topic; it avoids storing secrets.
 
 ---
 
@@ -292,25 +292,24 @@ fast-code reads your instruction files on **every turn**, so editing them takes 
 
 ### `SYSTEM.md` — the operator system prompt
 
-The first file found is injected as the real system prompt, ahead of the built-in rules, and takes precedence over them:
+The first file found is injected as the real system prompt, ahead of the built-in rules, and takes precedence over them. The hidden project path is preferred; legacy root files remain supported:
 
-1. `SYSTEM.md` in the working directory
-2. `SYSTEM.md` in any parent directory (nearest wins)
-3. `.fast-code/SYSTEM.md`
+1. `.fast-code/SYSTEM.md` in the working directory
+2. `SYSTEM.md` in the working directory (legacy)
+3. The same two paths in parent directories, nearest first
 4. `~/.fast-code/SYSTEM.md` (global fallback)
 
 The whole file is sent, with **no character limit** — nothing is truncated, ever.
 
-### `AGENTS.md` / `CLAUDE.md` — project memory
+### Project instructions and permanent memory
 
-Loaded in order from the filesystem root down to the working directory (plus `~/.fast-code/AGENTS.md`), so the closest file has the final word:
+Instructions are reloaded from disk for each user turn and injected in ancestor-to-project order, with more specific project files later in the prompt. Legacy root paths remain readable; new agent-owned files go in `.fast-code/`:
 
-- `AGENTS.md`
-- `CLAUDE.md`
-- `.fast-code.md`
-- `.fast-code/AGENTS.md`
+- `.fast-code/AGENTS.md` and `.fast-code/MEMORY.md` (preferred project files)
+- `AGENTS.md`, `CLAUDE.md`, `MEMORY.md`, and `.fast-code.md` (legacy root paths)
+- `~/.fast-code/AGENTS.md` and `~/.fast-code/MEMORY.md` (global context)
 
-Every file is sent whole, with **no character limit** — no per-file cap and no total budget.
+`manage_memory` reads and edits the project `.fast-code/MEMORY.md`; notes are loaded automatically on later turns. `/init` creates `.fast-code/AGENTS.md`.
 
 ### Checking what got loaded
 
@@ -320,7 +319,7 @@ Run `/memory` in the TUI — it reloads from disk and prints every path with its
 
 ## 📦 Command output
 
-`bash` returns up to **50,000 characters** of stdout/stderr directly to the model.
+`bash` starts in the current project directory by default, matching file tools; pass `cwd` only to select another directory. The agent receives the full absolute working-directory path in its system prompt. It returns up to **50,000 characters** of stdout/stderr directly to the model.
 
 If a command produces more than that, the complete output (stdout + stderr + exit code) is written to a temporary file under `<tmp>/fast-code/output/`, and the transcript receives a preview plus the exact file path so you can open it with `read_file` or `bash`. Nothing is lost.
 

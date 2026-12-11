@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import os from 'node:os';
 import { toolBash } from '../src/tools/bash.js';
 import { authorizeTool } from '../src/tools/index.js';
 
-test('bash defaults to the user home directory, not the project directory', async () => {
+test('bash defaults to the active project directory', async () => {
   const result = await toolBash({ command: 'pwd' }, process.cwd());
   assert.equal(result.isError, false);
-  assert.ok(result.output.includes(os.homedir()));
+  assert.ok(result.output.includes(process.cwd()));
 });
 
 test('Esc abort kills an active shell command promptly', async () => {

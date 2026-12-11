@@ -1,6 +1,11 @@
 // Pure-JS ANSI-safe string measurement, truncation, wrapping, and formatting.
 
-const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\]8;;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+export function terminalLink(label, url) {
+  const safeUrl = String(url || '').replace(/[\x00-\x1f\x7f]/g, '');
+  return `\x1b]8;;${safeUrl}\x1b\\${label}\x1b]8;;\x1b\\`;
+}
 
 export function stripAnsi(str) {
   return String(str || '').replace(ANSI_RE, '');

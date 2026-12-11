@@ -145,7 +145,7 @@ async function handleSlashCommand(line, state, askLine) {
 
     case '/memory':
       if (!state.memoryFiles.length) {
-        console.log(paint(c.gray, 'No AGENTS.md / CLAUDE.md found. Run /init to generate one.'));
+        console.log(paint(c.gray, 'No project instructions or memory files found. Run /init to generate .fast-code/AGENTS.md.'));
       } else {
         for (const m of state.memoryFiles) {
           console.log(`${paint(c.green, '✓')} ${m.path} (${m.content.length} chars)`);
@@ -208,7 +208,7 @@ async function handleSlashCommand(line, state, askLine) {
     case '/init':
       await runAgentTurn(
         state,
-        'Explore this repository with ls/glob/read and create a concise, accurate AGENTS.md file documenting stack, directory structure, build/test commands, and conventions.',
+        'Explore this repository with ls/glob/read and create a concise, accurate .fast-code/AGENTS.md file documenting stack, directory structure, build/test commands, and conventions. Create the .fast-code directory if needed.',
         {}
       );
       return false;
@@ -438,9 +438,9 @@ function printHelp() {
     ['/compact', 'Summarize & compact conversation history'],
     ['/clear', 'Reset conversation history'],
     ['/tokens', 'Show token usage and estimated session cost'],
-    ['/memory', 'List loaded AGENTS.md / CLAUDE.md files'],
+    ['/memory', 'Reload and list loaded project instructions and memory'],
     ['/thinking', 'Toggle reasoning summary display'],
-    ['/init', 'Generate AGENTS.md for current project'],
+    ['/init', 'Generate .fast-code/AGENTS.md for current project'],
     ['/exit', 'Quit fast-code'],
   ];
   for (const [k, v] of rows) {

@@ -879,7 +879,7 @@ export class TuiApp {
           parts.push(`${m.name} (${m.path}, ${m.size} chars)`);
         }
         if (!parts.length) {
-          this.pushNotice('info', 'No SYSTEM.md, AGENTS.md, or CLAUDE.md found. Run /init to generate AGENTS.md.');
+          this.pushNotice('info', 'No project instruction or memory files found. Run /init to generate .fast-code/AGENTS.md.');
         } else {
           this.pushNotice('ok', `Reloaded instructions: ${parts.join(' · ')}`);
         }
@@ -892,7 +892,7 @@ export class TuiApp {
 
       case '/init':
         await this.handleSubmittedInput(
-          'Explore this repository with ls/glob/read_file and create a concise, accurate AGENTS.md documenting stack, folder structure, build/test commands, and conventions.'
+          'Explore this repository with ls/glob/read_file and create a concise, accurate .fast-code/AGENTS.md documenting stack, folder structure, build/test commands, and conventions. Create the .fast-code directory if needed.'
         );
         return;
 

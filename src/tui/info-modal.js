@@ -71,7 +71,7 @@ export function buildHelpModal() {
     ['/thinking', 'Wizard: real thinking levels for the active model'],
     ['/compact', 'Open Compact Context box & summarize history'],
     ['/permissions', 'Mode: strict | ask | auto-edit | yolo'],
-    ['/init', 'Generate AGENTS.md for current project'],
+    ['/init', 'Generate .fast-code/AGENTS.md for current project'],
   ];
   const lines = rows.map(([k, v]) => `${paint(c.accent + c.bold, k.padEnd(14))} ${paint(c.text, v)}`);
   return new InfoModal('fast-code Shortcuts & Commands', lines);

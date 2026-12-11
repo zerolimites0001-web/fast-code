@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderMarkdownLines } from '../src/utils/markdown.js';
-import { stripAnsi, visibleLength } from '../src/utils/format.js';
+import { stripAnsi, terminalLink, visibleLength } from '../src/utils/format.js';
 
 const sampleTable = `Aqui está uma tabela para testar:
 
@@ -11,6 +11,13 @@ const sampleTable = `Aqui está uma tabela para testar:
 | 002 | Mata Atlântica | Ativo | Bioma |
 | 003 | Cerrado | Pendente | Bioma |
 | 004 | Caatinga | Verificado | Bioma |`;
+
+test('terminal hyperlinks remain clickable while measuring as ordinary text', () => {
+  const link = terminalLink('Open login', 'https://example.test/authorize?state=123');
+  assert.match(link, /\x1b\]8;;https:\/\/example\.test\/authorize\?state=123\x1b\\/);
+  assert.equal(stripAnsi(link), 'Open login');
+  assert.equal(visibleLength(link), 'Open login'.length);
+});
 
 test('Markdown tables render as a calm, aligned terminal table instead of raw pipe syntax', () => {
   const rendered = renderMarkdownLines(sampleTable, 64).map(stripAnsi);
