@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyWorkPlanAction, formatWorkPlanForPrompt, getWorkPlanAgentMode, shouldAutoApproveWorkPlanTools } from '../src/core/work-plan.js';
-import { hasSuccessfulVerificationExecution, repairInterruptedToolCalls } from '../src/core/agent.js';
+import { applyWorkPlanAction, formatWorkPlanForPrompt, getWorkPlanAgentMode, requiresRunVerification, shouldAutoApproveWorkPlanTools } from '../src/core/work-plan.js';
+import { hasSuccessfulVerificationExecution, hasSuccessfulWorkspaceAction, repairInterruptedToolCalls } from '../src/core/agent.js';
 import { getActiveToolDefinitions } from '../src/tools/index.js';
 
 test('durable work plans require a goal, tasks, and evidence before completion', () => {
@@ -22,7 +22,7 @@ test('durable work plans require a goal, tasks, and evidence before completion',
 
   const noEvidence = applyWorkPlanAction(created.plan, { action: 'update_task', task_id: 'impl', task_status: 'completed' });
   assert.equal(noEvidence.isError, true);
-  assert.match(noEvidence.output, /verification evidence/);
+  assert.match(noEvidence.output, /acceptance criteria/);
 });
 
 test('work plan checkpoints persist actionable state and can pause/resume', () => {
@@ -53,7 +53,7 @@ test('work plan IDs are unique and completed tasks need evidence before mission 
   assert.equal(duplicate.isError, true);
   assert.match(duplicate.output, /unique/);
 
-  let plan = applyWorkPlanAction(null, { action: 'create', goal: 'Goal', tasks: [{ id: 'one', title: 'Task', acceptance: 'The feature works correctly' }] }).plan;
+  let plan = applyWorkPlanAction(null, { action: 'create', goal: 'Build a feature', tasks: [{ id: 'one', title: 'Task', acceptance: 'The feature works correctly' }] }).plan;
   plan = applyWorkPlanAction(plan, { action: 'update_task', task_id: 'one', task_status: 'completed', evidence: 'node --test passed with all tests green' }).plan;
   const noRunEvidence = applyWorkPlanAction(plan, { action: 'complete' });
   assert.equal(noRunEvidence.isError, true);
@@ -73,10 +73,68 @@ test('work-plan execution requires concrete acceptance criteria and observed run
   plan = applyWorkPlanAction(plan, { action: 'checkpoint', checkpoint: { summary: 'Completed initial implementation.', tests_run: ['No tests run yet'] } }).plan;
   const premature = applyWorkPlanAction(plan, { action: 'complete' });
   assert.equal(premature.isError, true);
-  assert.match(premature.output, /actual verification run/);
+  assert.match(premature.output, /checkpoint recording a relevant test/);
 
   plan = applyWorkPlanAction(plan, { action: 'checkpoint', checkpoint: { summary: 'Launched and manually played the main loop.', tests_run: ['Manual playtest: launched the game, used movement controls, completed a round, and confirmed score updates.'] } }).plan;
   assert.equal(applyWorkPlanAction(plan, { action: 'complete' }).isError, false);
+});
+
+test('organizational goals complete with observed workspace results instead of irrelevant test or browser runs', () => {
+  let plan = applyWorkPlanAction(null, {
+    action: 'create',
+    goal: 'Organize the requested folder structure',
+    tasks: [{
+      id: 'move-files',
+      title: 'Move the files into their requested folders',
+      acceptance: 'All specified files appear in their target folders.',
+    }],
+  }).plan;
+  assert.equal(requiresRunVerification(plan), false);
+  assert.match(formatWorkPlanForPrompt(plan), /do not add unrelated tests, browser checks, or playtests/);
+
+  plan = applyWorkPlanAction(plan, {
+    action: 'update_task',
+    task_id: 'move-files',
+    task_status: 'completed',
+    evidence: 'Moved the 12 requested files into their target folders and the final listing shows no misplaced items.',
+  }).plan;
+  plan = applyWorkPlanAction(plan, {
+    action: 'checkpoint',
+    checkpoint: { summary: 'Moved the requested files and inspected the final folder listings.' },
+  }).plan;
+  const complete = applyWorkPlanAction(plan, { action: 'complete' });
+  assert.equal(complete.isError, false);
+  assert.equal(complete.plan.status, 'completed');
+});
+
+test('work execution classification asks for runtime verification only for software/product work', () => {
+  const appPlan = applyWorkPlanAction(null, {
+    action: 'create',
+    goal: 'Build a small web app',
+    tasks: [{ id: 'app', title: 'Implement the app', acceptance: 'The app loads and works.' }],
+  }).plan;
+  assert.equal(requiresRunVerification(appPlan), true);
+
+  const folderPlan = applyWorkPlanAction(null, {
+    action: 'create',
+    goal: 'Organize folders for the unit test reports',
+    tasks: [{ id: 'folders', title: 'Move reports into folders', acceptance: 'Reports are in the requested folders.' }],
+  }).plan;
+  assert.equal(requiresRunVerification(folderPlan), false);
+});
+
+test('organizational goals still require a real relevant workspace tool result', () => {
+  const echoOnly = [
+    { role: 'assistant', toolCalls: [{ id: 'echo-1', name: 'bash', args: { command: 'echo done' } }] },
+    { role: 'tool', toolCallId: 'echo-1', toolName: 'bash', content: 'Exit code: 0\\ndone', isError: false },
+  ];
+  assert.equal(hasSuccessfulWorkspaceAction(echoOnly), false);
+
+  const movedFiles = [
+    { role: 'assistant', toolCalls: [{ id: 'move-1', name: 'bash', args: { command: 'mv drafts/*.md docs/' } }] },
+    { role: 'tool', toolCallId: 'move-1', toolName: 'bash', content: 'Exit code: 0', isError: false },
+  ];
+  assert.equal(hasSuccessfulWorkspaceAction(movedFiles), true);
 });
 
 test('goal completion can verify actual successful tool executions instead of trusting written claims', () => {

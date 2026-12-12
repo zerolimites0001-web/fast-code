@@ -150,7 +150,7 @@ export const BUILTIN_TOOLS = [
   },
   {
     name: 'manage_work',
-    description: 'Maintain a durable, resumable work plan for long-running multi-step tasks. Create a thorough plan with concrete acceptance criteria for every task, including a verification/polish task for software, apps, and games. Update tasks with observed evidence, save checkpoints after running tests or exercising the product, iterate on failures and quality issues, pause when blocked, and only complete after actual verification.',
+    description: 'Maintain a durable, resumable plan for substantial multi-step goals. Give every task concrete acceptance criteria. For goals that build/change software, apps, games, or user-facing UI, include relevant polish and actual test/build/run/playtest verification; for organization, file-management, research, or administrative goals, require only appropriate observable results and never invent unrelated tests or browser checks. Record evidence and checkpoints, iterate on real failures, and pause only when blocked or awaiting the user.',
     readOnly: true,
     noSubagent: true,
     parameters: {
@@ -160,7 +160,7 @@ export const BUILTIN_TOOLS = [
         goal: { type: 'string', description: 'Overall user goal, required for create' },
         tasks: {
           type: 'array',
-          description: 'Ordered, independently verifiable tasks for create (maximum 40). Every task must include concrete acceptance criteria. Product/game goals must include implementation, polish, and run/playtest verification tasks.',
+          description: 'Ordered tasks for create (maximum 40), each with clear acceptance criteria. Add test/run/playtest tasks only when the goal changes software or the user explicitly requested runtime verification; otherwise use an observable-result task.',
           items: {
             type: 'object',
             properties: {
@@ -172,10 +172,10 @@ export const BUILTIN_TOOLS = [
           },
         },
         task_id: { type: 'string', description: 'Task to update' },
-        task_status: { type: 'string', enum: ['queued', 'in_progress', 'completed', 'blocked'], description: 'New task status; completed requires evidence' },
+        task_status: { type: 'string', enum: ['queued', 'in_progress', 'completed', 'blocked'], description: 'New task status; completed requires concrete evidence appropriate to the task' },
         note: { type: 'string', description: 'Current findings or task notes' },
         acceptance: { type: 'string', description: 'Concrete expected outcome/acceptance criterion; can repair older plans that lack one' },
-        evidence: { type: 'string', description: 'Observed verification evidence required to mark a task completed' },
+        evidence: { type: 'string', description: 'Concrete observed result showing the task acceptance criteria were met; test/run evidence only when relevant to a software/product goal' },
         checkpoint: {
           type: 'object',
           properties: {
