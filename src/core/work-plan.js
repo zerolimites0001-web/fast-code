@@ -5,6 +5,21 @@ const NON_VERIFICATION_RE = /^(?:none|n\/?a|not run|not tested|no tests?|skip(?:
 const VERIFICATION_ACTION_RE = /\b(?:run|ran|test(?:ed|ing)?|play(?:ed|test)?|launch(?:ed)?|start(?:ed)?|execut(?:e|ed)|smoke|observ(?:e|ed)|verif(?:y|ied)|check(?:ed)?|exercis(?:e|ed)|rodou|executou|testou|jogou|iniciou|abriu|verificou|validou)\b/i;
 const SUCCESS_RESULT_RE = /\b(?:pass(?:ed)?|green|success(?:ful)?|loaded|rendered|worked|works|working|behaved|expected|confirmed|verified|updated|completed|passed|funciona|funcionou|passou|aprovado|carregou|abriu|correto|esperado|renderizou|jogável|jogavel)\b/i;
 const FAILURE_RESULT_RE = /\b(?:fail(?:ed|s)?|error|broken|crash(?:ed)?|not working|doesn't work|não funciona|nao funciona|falhou|erro|quebrou)\b/i;
+const OBSERVED_RESULT_RE = /\b(?:output|shows?|contains?|listed|confirmed|observed|matches|exists|created|moved|renamed|copied|deleted|organized|sorted|saved|updated|reviewed|found|present|appears?|verified|conferido|mostra|contém|listado|confirmado|organizado|movido|criado|salvo|atualizado|encontrado|presente)\b/i;
+const PRODUCT_SCOPE_RE = /\b(?:game|app|application|website|web\s*app|web\s*site|software|feature|bug|codebase|code|api|service|server|cli|ui|user interface|script|program|package|library)\b/i;
+const IMPLEMENTATION_INTENT_RE = /\b(?:make|build|create|develop|implement|write|code|fix|debug|refactor|ship|deploy|add|modify|change|improve|enhance|polish|maintain|works?)\b/i;
+const EXPLICIT_RUNTIME_CHECK_RE = /\b(?:(?:run|execute|pass|failing)\b.{0,24}\b(?:tests?|test suite|unit tests?|integration tests?|e2e tests?)|test\b.{0,20}\b(?:app|game|website|site|software|feature|code|api)|playtest|smoke test|compile|build and run|launch (?:the )?(?:app|game|website|site))\b/i;
+
+export function requiresRunVerification(plan) {
+  if (!plan) return false;
+  const goal = cleanText(plan.goal, 2000);
+  const tasks = plan.tasks || [];
+  const scope = [goal, ...tasks.flatMap((task) => [task.title, task.acceptance])].filter(Boolean).join(' ');
+  const goalIsProductChange = PRODUCT_SCOPE_RE.test(goal) && IMPLEMENTATION_INTENT_RE.test(goal);
+  const hasImplementationTask = tasks.some((task) => PRODUCT_SCOPE_RE.test(cleanText(task.title, 240))
+    && /\b(?:build|develop|implement|code|fix|debug|refactor|modify|change|add|improve|enhance|polish|maintain)\b/i.test(cleanText(task.title, 240)));
+  return EXPLICIT_RUNTIME_CHECK_RE.test(scope) || goalIsProductChange || hasImplementationTask;
+}
 
 function isSuccessfulVerification(value) {
   const evidence = cleanText(value, 500);
@@ -17,6 +32,14 @@ function isSuccessfulVerification(value) {
 
 function hasVerificationEvidence(plan) {
   return plan.latestCheckpoint?.testsRun?.some(isSuccessfulVerification) || false;
+}
+
+function isObservedTaskResult(value) {
+  const evidence = cleanText(value, 500);
+  return evidence.length >= 12
+    && !NON_VERIFICATION_RE.test(evidence)
+    && !FAILURE_RESULT_RE.test(evidence)
+    && OBSERVED_RESULT_RE.test(evidence);
 }
 
 function cleanText(value, limit = 4000) {
@@ -75,7 +98,19 @@ export function applyWorkPlanAction(currentPlan, args = {}) {
     if (!task) return { plan, isError: true, output: `Unknown task ID: ${args.task_id || '(missing)'}` };
     if (!TASK_STATUSES.has(args.task_status)) return { plan, isError: true, output: `Invalid task status: ${args.task_status || '(missing)'}` };
     const evidence = cleanText(args.evidence, 2000);
-    if (args.task_status === 'completed' && !evidence) return { plan, isError: true, output: 'A task can only be marked completed with concise verification evidence (for example, test name and result, or observed output).' };
+    if (args.task_status === 'completed' && !evidence) return { plan, isError: true, output: 'A task can only be marked completed with concise evidence showing its acceptance criteria were met.' };
+    if (args.task_status === 'completed') {
+      const validEvidence = requiresRunVerification(plan) ? isSuccessfulVerification(evidence) : isObservedTaskResult(evidence);
+      if (!validEvidence) {
+        return {
+          plan,
+          isError: true,
+          output: requiresRunVerification(plan)
+            ? 'This software/product task needs concrete run/test/playtest evidence and its observed result.'
+            : 'Describe an observable result that satisfies the task (for example, what the resulting folder contains or what file was moved).',
+        };
+      }
+    }
     task.status = args.task_status;
     if (args.note !== undefined) task.notes = cleanText(args.note, 2000);
     if (args.acceptance !== undefined) task.acceptance = cleanText(args.acceptance, 1000);
@@ -120,20 +155,32 @@ export function applyWorkPlanAction(currentPlan, args = {}) {
   if (action === 'complete') {
     const unfinished = plan.tasks.filter((task) => task.status !== 'completed');
     if (unfinished.length) return { plan, isError: true, output: `Cannot complete the work plan yet. Unfinished tasks: ${unfinished.map((task) => `${task.id} (${task.status})`).join(', ')}` };
-    if (!hasVerificationEvidence(plan)) {
-      return { plan, isError: true, output: 'Cannot complete the work plan without a checkpoint recording at least one actual verification run or observed smoke/play test. Run the product/tests, inspect the result, then save checkpoint.tests_run with the concrete command or interaction and outcome.' };
+    const needsRunVerification = requiresRunVerification(plan);
+    if (needsRunVerification && !hasVerificationEvidence(plan)) {
+      return { plan, isError: true, output: 'Cannot complete this software/product plan without a checkpoint recording a relevant test, build, launch, or playtest and its observed result. Save the concrete command or interaction and outcome in checkpoint.tests_run.' };
+    }
+    if (!needsRunVerification && !plan.latestCheckpoint?.summary) {
+      return { plan, isError: true, output: 'Cannot complete yet: save a checkpoint summarizing the actual work and observed result. Do not run unrelated tests for organizational or administrative tasks.' };
     }
     const missingAcceptance = plan.tasks.filter((task) => !String(task.acceptance || '').trim());
     if (missingAcceptance.length) return { plan, isError: true, output: `Cannot complete yet: add concrete acceptance criteria for ${missingAcceptance.map((task) => task.id).join(', ')}.` };
-    const weakEvidence = plan.tasks.filter((task) => !isSuccessfulVerification(task.evidence));
+    const weakEvidence = plan.tasks.filter((task) => !(needsRunVerification
+      ? isSuccessfulVerification(task.evidence)
+      : isObservedTaskResult(task.evidence)));
     if (weakEvidence.length) {
-      return { plan, isError: true, output: `Cannot complete yet: add concrete, observed verification evidence (not just “created” or “done”) for ${weakEvidence.map((task) => task.id).join(', ')}.` };
+      return {
+        plan,
+        isError: true,
+        output: needsRunVerification
+          ? `Cannot complete yet: add concrete test/run/playtest evidence for ${weakEvidence.map((task) => task.id).join(', ')}.`
+          : `Cannot complete yet: describe the actual observable result for ${weakEvidence.map((task) => task.id).join(', ')}.`,
+      };
     }
     plan.status = 'completed';
     plan.completedAt = now;
     plan.pauseReason = '';
     plan.updatedAt = now;
-    return { plan, isError: false, output: `Work plan ${plan.id} marked completed. All ${plan.tasks.length} tasks have verification evidence.` };
+    return { plan, isError: false, output: `Work plan ${plan.id} marked completed. All ${plan.tasks.length} tasks have ${needsRunVerification ? 'test/run verification' : 'observed result'} evidence.` };
   }
   if (action === 'cancel') {
     plan.status = 'cancelled';
@@ -157,7 +204,13 @@ export function getWorkPlanAgentMode(state) {
 export function formatWorkPlanForPrompt(plan) {
   if (!plan) return '';
   const completed = plan.tasks.filter((task) => task.status === 'completed').length;
+  const runVerification = requiresRunVerification(plan);
+  const evidencePolicy = runVerification
+    ? 'Evidence required: actual successful relevant test/build/launch/playtest plus observed task outcomes.'
+    : 'Evidence required: observed task outcomes; do not add unrelated tests, browser checks, or playtests.';
   const taskLines = plan.tasks.map((task) => `- ${task.id} [${task.status}] ${task.title}${task.acceptance ? ` — Done when: ${task.acceptance}` : ''}${task.evidence ? ` — Evidence: ${task.evidence}` : ''}${task.notes ? ` — Notes: ${task.notes}` : ''}`).join('\n');
-  const checkpoint = plan.latestCheckpoint ? `\nLatest checkpoint: ${plan.latestCheckpoint.summary}\nNext steps: ${plan.latestCheckpoint.nextSteps.join('; ') || 'none recorded'}\nFiles changed: ${plan.latestCheckpoint.filesChanged.join(', ') || 'none recorded'}\nTests run: ${plan.latestCheckpoint.testsRun.join('; ') || 'none recorded'}\nBlockers: ${plan.latestCheckpoint.blockers.join('; ') || 'none'}` : '\nNo checkpoint saved yet.';
-  return `DURABLE WORK PLAN (${plan.status}) — ${completed}/${plan.tasks.length} tasks complete${plan.allowAllTools ? '\nTool approvals: all tools explicitly authorized for this goal only.' : ''}\nGoal: ${plan.goal}\n${taskLines}${checkpoint}${plan.pauseReason ? `\nPause reason: ${plan.pauseReason}` : ''}`;
+  const checkpoint = plan.latestCheckpoint
+    ? `\nLatest checkpoint: ${plan.latestCheckpoint.summary}\nNext steps: ${plan.latestCheckpoint.nextSteps.join('; ') || 'none recorded'}\nFiles changed: ${plan.latestCheckpoint.filesChanged.join(', ') || 'none recorded'}${plan.latestCheckpoint.testsRun.length ? `\nTests run: ${plan.latestCheckpoint.testsRun.join('; ')}` : ''}\nBlockers: ${plan.latestCheckpoint.blockers.join('; ') || 'none'}`
+    : '\nNo checkpoint saved yet.';
+  return `DURABLE WORK PLAN (${plan.status}) — ${completed}/${plan.tasks.length} tasks complete\n${evidencePolicy}${plan.allowAllTools ? '\nTool approvals: all tools explicitly authorized for this goal only.' : ''}\nGoal: ${plan.goal}\n${taskLines}${checkpoint}${plan.pauseReason ? `\nPause reason: ${plan.pauseReason}` : ''}`;
 }

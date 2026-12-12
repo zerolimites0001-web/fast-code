@@ -3,7 +3,7 @@ import { streamChat } from '../providers/index.js';
 import { listAllProviders, resolveApiKey, resolveProvider } from '../providers/registry.js';
 import { getModelMetadata } from '../providers/metadata.js';
 import { BackgroundJobManager } from '../tools/jobs.js';
-import { applyWorkPlanAction, formatWorkPlanForPrompt, getWorkPlanAgentMode, shouldAutoApproveWorkPlanTools } from './work-plan.js';
+import { applyWorkPlanAction, formatWorkPlanForPrompt, getWorkPlanAgentMode, requiresRunVerification, shouldAutoApproveWorkPlanTools } from './work-plan.js';
 import { managePermanentMemory } from './memory-store.js';
 import { createSessionRecord, saveSession } from '../storage/sessions.js';
 import { authorizeTool, executeTool, getActiveToolDefinitions, isToolAllowedInMode } from '../tools/index.js';
@@ -70,6 +70,27 @@ export function hasSuccessfulVerificationExecution(messages = []) {
         && String(messages.find((item) => item.role === 'tool' && item.toolCallId === candidate.id)?.content || '').includes(jobId));
       if (startCall) return true;
     }
+  }
+  return false;
+}
+
+export function hasSuccessfulWorkspaceAction(messages = []) {
+  const calls = new Map();
+  const directWorkspaceTools = /^(?:read_file|read|write_file|write|edit_file|edit|ls|glob|grep|read_image|read_gif)$/;
+  const filesystemCommand = /\b(?:mkdir|mv|cp|install|touch|rm|rmdir|ln|find|ls|tree|stat|git\s+(?:mv|status|diff)|cat|head|tail|grep)\b/i;
+  for (const message of messages) {
+    if (message.role === 'assistant') {
+      for (const call of message.toolCalls || []) calls.set(call.id, call);
+      continue;
+    }
+    if (message.role !== 'tool' || message.isError) continue;
+    const call = calls.get(message.toolCallId);
+    if (!call) continue;
+    if (directWorkspaceTools.test(call.name) && String(message.content || '').trim()) return true;
+    if (call.name === 'bash'
+      && filesystemCommand.test(String(call.args?.command || ''))
+      && /^Exit code:\s*0\b/m.test(String(message.content || ''))) return true;
+    if (call.name.startsWith('mcp__') && String(message.content || '').trim()) return true;
   }
   return false;
 }
@@ -424,7 +445,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
       const providerOptions = listAllProviders(state.config).map((provider) => `${provider.id} (${provider.label})`).join(', ');
       systemPrompt += `\n\nSubagent orchestration: available provider IDs are ${providerOptions}. Use configure_subagents to set a session default or one-batch temporary provider/model; spawn_agents task fields provider_id/model are per-task overrides. Spawned agents have separate message histories. Background commands return job IDs; use wait_command/command_status/stop_command. Use wait_agents to pause; notify_parent with urgent=true interrupts this response and wakes you with the message.`;
       if (state.subagentProfile) systemPrompt += `\nCurrent subagent default: ${state.subagentProfile.providerId} / ${state.subagentProfile.model}.`;
-      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria. For any game, app, or user-facing UI, create distinct implementation, polish, and run/playtest verification tasks; do not stop after producing a minimal artifact or merely compiling. Launch the actual product, exercise primary user flows and controls, inspect the result, fix issues, and iterate on quality. Save exact commands and observed outcomes in a checkpoint before completion. If launch/testing is blocked, pause and report the blocker rather than claiming success.\n\nPermanent memory: .fast-code/MEMORY.md is the structured, cross-session repository memory (with ~/.fast-code/MEMORY.md for global notes). Current memory files are reloaded from disk at the start of every user turn; always search/review those injected notes before answering or acting, and call manage_memory(action=read) if relevant memory is missing or may have changed. When you discover verified, durable architecture, commands, conventions, decisions, explicit user preferences, or recurring pitfalls that will help future tasks, autonomously use manage_memory to add or update a concise note under the matching topic. Read and deduplicate before adding; correct stale notes and remove obsolete ones. Never save secrets, credentials, private data, or temporary task chatter. Keep this memory small and factual.';
+      systemPrompt += '\n\nLong-running work: use manage_work to create a durable task plan for substantial multi-step goals, record observable evidence for completed tasks, and checkpoint files/tests/decisions/next steps at each meaningful milestone. For an active plan, keep working autonomously across tool/model steps rather than returning a premature final answer. Pause the plan when blocked, waiting for user input, or when an approval is declined. Resume active work plans from their persisted checkpoint; never claim completion without verified acceptance criteria. For goals that build or materially change a game, app, website, or user-facing UI, create implementation, polish, and relevant run/playtest verification tasks; do not stop after a minimal artifact or compile. Launch and exercise the actual product, inspect the result, fix issues, and iterate. For organizational, file-management, research, or administrative goals, define acceptance criteria for the requested outcome, inspect the resulting state, and do not impose unrelated browser/playtest/test requirements. Save relevant observed evidence in a checkpoint. Pause only when genuinely blocked or awaiting the user.\n\nPermanent memory: .fast-code/MEMORY.md is the structured, cross-session repository memory (with ~/.fast-code/MEMORY.md for global notes). Current memory files are reloaded from disk at the start of every user turn; always search/review those injected notes before answering or acting, and call manage_memory(action=read) if relevant memory is missing or may have changed. When you discover verified, durable architecture, commands, conventions, decisions, explicit user preferences, or recurring pitfalls that will help future tasks, autonomously use manage_memory to add or update a concise note under the matching topic. Read and deduplicate before adding; correct stale notes and remove obsolete ones. Never save secrets, credentials, private data, or temporary task chatter. Keep this memory small and factual.';
       if (state.workPlan && ['active', 'paused', 'blocked'].includes(state.workPlan.status)) systemPrompt += `\n\n${formatWorkPlanForPrompt(state.workPlan)}`;
 
       const activeThinking = getActiveThinking(state.config, state.provider, state.model, state.meta);
@@ -513,8 +534,8 @@ export async function runAgentTurn(state, userText, hooks = {}) {
       if (!result.toolCalls || result.toolCalls.length === 0) {
         if (state.workPlan?.status === 'active') {
           const completed = state.workPlan.tasks.filter((task) => task.status === 'completed').length;
-          hooks.onStatus?.('Mission active', `${completed}/${state.workPlan.tasks.length} tasks verified`);
-          state.messages.push({ role: 'user', content: `The work plan is still active (${completed}/${state.workPlan.tasks.length} tasks verified). Your last response did not complete the requested mission. Continue with the next unfinished task, use tools, save checkpoints, and only return a final answer after every task has verification evidence. If genuinely blocked or awaiting the user, use manage_work action=pause and explain why.` });
+          hooks.onStatus?.('Mission active', `${completed}/${state.workPlan.tasks.length} tasks complete`);
+          state.messages.push({ role: 'user', content: `The work plan is still active (${completed}/${state.workPlan.tasks.length} tasks complete). Continue with unfinished tasks and satisfy their stated acceptance criteria. Require tests/build/browser/playtest only for software/product goals that actually call for runtime verification; for organizational or administrative work, inspect the resulting state with relevant tools and record that observed result without inventing unrelated tests. If genuinely blocked or awaiting the user, use manage_work action=pause and explain why.` });
           await persistAgentState(state);
           continue;
         }
@@ -642,9 +663,15 @@ export async function runAgentTurn(state, userText, hooks = {}) {
             return result;
           },
           manageWork: async (args = {}) => {
-            if (args.action === 'complete' && !hasSuccessfulVerificationExecution(state.messages)) {
+            if (args.action === 'complete' && requiresRunVerification(state.workPlan) && !hasSuccessfulVerificationExecution(state.messages)) {
               return {
-                output: 'Cannot complete this goal yet: no successful verification command or browser/playtest tool execution is recorded in the session. Actually run the tests/build/smoke check or exercise the product, inspect its result, then record that observed outcome in the work-plan checkpoint.',
+                output: 'This is a software/product goal, so completion requires an actually successful relevant test, build, launch, browser check, or playtest recorded in the session. Run and inspect that verification, then checkpoint the result.',
+                isError: true,
+              };
+            }
+            if (args.action === 'complete' && !requiresRunVerification(state.workPlan) && !hasSuccessfulWorkspaceAction(state.messages)) {
+              return {
+                output: 'Before completing this organizational/administrative goal, use a relevant workspace tool to inspect or make the requested change and record its observed result. Do not run unrelated tests or open a browser.',
                 isError: true,
               };
             }
@@ -657,7 +684,7 @@ export async function runAgentTurn(state, userText, hooks = {}) {
             scheduleGoalDeadline();
             state.session.workPlan = state.workPlan || null;
             hooks.onWorkPlanUpdate?.(state.workPlan, args.action);
-            hooks.onStatus?.(state.workPlan?.status === 'active' ? 'Long-running mission' : `Work plan ${state.workPlan?.status || 'not started'}`, state.workPlan ? `${state.workPlan.tasks.filter((task) => task.status === 'completed').length}/${state.workPlan.tasks.length} tasks verified` : '');
+            hooks.onStatus?.(state.workPlan?.status === 'active' ? 'Long-running mission' : `Work plan ${state.workPlan?.status || 'not started'}`, state.workPlan ? `${state.workPlan.tasks.filter((task) => task.status === 'completed').length}/${state.workPlan.tasks.length} tasks complete` : '');
             return { output: result.output, isError: result.isError };
           },
           configureSubagents: async (args = {}) => {
